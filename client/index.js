@@ -42,6 +42,11 @@
             hint: '关 = 只在明确调用 windows_* 工具时看屏幕；开 = 按下面的节奏主动搭话。后台观察始终由画面变化触发。',
           },
           {
+            key: 'companionObserveSeconds',
+            label: '后台观察间隔（秒，默认 5；观察不受搭话频率限制）',
+            kind: 'number',
+          },
+          {
             key: 'companionMinMinutes',
             label: '两次主动搭话的最小间隔（分钟，默认 3）',
             kind: 'number',
@@ -56,6 +61,33 @@
             label: '静默时段（如 00:00-08:00；留空 = 不限）',
             kind: 'text',
             placeholder: '00:00-08:00',
+          },
+          {
+            key: 'companionRoot',
+            label: 'companion 工作区根目录（留空 = ~/.dsh/dsh-windows）',
+            kind: 'text',
+          },
+          {
+            key: 'companionProvider',
+            label: 'companion provider（留空 = DSH 默认模型）',
+            kind: 'text',
+          },
+          {
+            key: 'companionModel',
+            label: 'companion model（留空 = DSH 默认模型）',
+            kind: 'text',
+          },
+          { section: '麦克风' },
+          {
+            key: 'micMode',
+            label: '麦克风模式：off 关闭 / vad 连续监听（检测到说话才录）',
+            kind: 'text',
+            placeholder: 'off',
+          },
+          {
+            key: 'micDevice',
+            label: '麦克风设备名（留空自动选）',
+            kind: 'text',
           },
           { section: '安全' },
           {
