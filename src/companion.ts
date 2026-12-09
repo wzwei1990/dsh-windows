@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -65,9 +65,24 @@ export async function ensureCompanionAgent(
   return { agent: handle.agent, sessionId, cwd }
 }
 
-export async function askCompanion(handle: CompanionHandle, prompt: string): Promise<void> {
+export async function askCompanion(handle: CompanionHandle, prompt: string, imagePath?: string, ctx?: Context): Promise<void> {
+  const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }]
+  if (imagePath !== undefined && ctx !== undefined) {
+    try {
+      const data = await readFile(imagePath)
+      const attachments = (ctx as unknown as { get?(name: string): unknown; attachments?: unknown }).get?.('attachments')
+        ?? (ctx as unknown as { attachments?: unknown }).attachments
+      const saveImage = (attachments as { saveImage?(input: { data: Buffer; mediaType: string; name?: string }): Promise<unknown> } | undefined)?.saveImage
+      if (saveImage !== undefined) {
+        const attachment = await saveImage({ data, mediaType: 'image/png', name: 'companion-frame.png' })
+        content.push({ type: 'image', attachment })
+      }
+    } catch {
+      // 附图失败退回纯文字
+    }
+  }
   await handle.agent.followup(createUserMessage({
-    content: [{ type: 'text', text: prompt }],
+    content: content as never,
     source: { kind: 'user' },
   }))
 }

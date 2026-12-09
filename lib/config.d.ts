@@ -19,6 +19,10 @@ export interface Config {
     /** companion 会话模型（空=DSH 默认）。 */
     companionProvider: string;
     companionModel: string;
+    /** 搭话时是否附当前截图（只当前一帧）。 */
+    companionSendImage: boolean;
+    /** mnemon 记忆空间 id；空=不启用长期记忆。 */
+    companionSpaceId: string;
     /** 麦克风模式：off / vad（连续监听，检测到说话才录）。 */
     micMode: string;
     /** 麦克风设备名；空=自动选。 */
@@ -42,6 +46,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionRoot: z<string, string, "volatile-defined">;
     companionProvider: z<string, string, "volatile-defined">;
     companionModel: z<string, string, "volatile-defined">;
+    companionSendImage: z<boolean, boolean, "volatile-defined">;
+    companionSpaceId: z<string, string, "volatile-defined">;
     micMode: z<"off" | "vad", "off" | "vad", "volatile-defined">;
     micDevice: z<string, string, "volatile-defined">;
     companionMinMinutes: z<number, number, "volatile-defined">;
@@ -57,6 +63,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionRoot: z<string, string, "volatile-defined">;
     companionProvider: z<string, string, "volatile-defined">;
     companionModel: z<string, string, "volatile-defined">;
+    companionSendImage: z<boolean, boolean, "volatile-defined">;
+    companionSpaceId: z<string, string, "volatile-defined">;
     micMode: z<"off" | "vad", "off" | "vad", "volatile-defined">;
     micDevice: z<string, string, "volatile-defined">;
     companionMinMinutes: z<number, number, "volatile-defined">;

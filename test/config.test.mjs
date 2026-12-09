@@ -10,6 +10,8 @@ const DEFAULTS = {
   companionRoot: '',
   companionProvider: '',
   companionModel: '',
+  companionSendImage: false,
+  companionSpaceId: '',
   micMode: 'off',
   micDevice: '',
   companionMinMinutes: 3,

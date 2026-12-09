@@ -18,7 +18,8 @@
       "windows_recent",
       "windows_listen",
       "windows_microphones",
-      "windows_heard"
+      "windows_heard",
+      "windows_ocr"
     ],
     "skills": [
       "companion"

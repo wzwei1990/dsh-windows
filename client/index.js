@@ -78,6 +78,16 @@
             kind: 'text',
           },
           {
+            key: 'companionSpaceId',
+            label: 'mnemon 记忆空间 id（留空=不启用长期记忆）',
+            kind: 'text',
+          },
+          {
+            key: 'companionSendImage',
+            label: '搭话时附当前一帧截图（默认关；只带当前帧，不带历史）',
+            kind: 'boolean',
+          },
+          {
             key: 'companionModel',
             label: 'companion model（留空 = DSH 默认模型）',
             kind: 'text',

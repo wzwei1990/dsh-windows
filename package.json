@@ -22,7 +22,8 @@
     "README.md",
     "docs",
     "skills",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "scripts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

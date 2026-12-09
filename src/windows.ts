@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { mkdir, readFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -208,4 +210,15 @@ $out | ConvertTo-Json -Compress
   const parsed = JSON.parse(raw) as unknown
   const rows = Array.isArray(parsed) ? parsed : [parsed]
   return rows.map(value => String(value)).filter(value => value.trim() !== '')
+}
+
+
+/** Windows 自带 OCR：调用随包 scripts/ocr.ps1。 */
+export async function ocrImage(path: string): Promise<string> {
+  const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'ocr.ps1')
+  const { stdout } = await run('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', script, '-Path', path.replaceAll('/', '\\'),
+  ], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
+  return stdout.trim()
 }

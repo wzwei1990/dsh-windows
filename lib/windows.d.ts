@@ -20,3 +20,5 @@ export declare function captureWindow(win: WindowInfo, path: string): Promise<Ca
 export declare function screenshot(path: string): Promise<string>;
 /** 只读窗口 UIA 控件树：返回“控件类型 | 文本”，最多 limit 条。 */
 export declare function readWindowText(win: WindowInfo, limit?: number): Promise<string[]>;
+/** Windows 自带 OCR：调用随包 scripts/ocr.ps1。 */
+export declare function ocrImage(path: string): Promise<string>;

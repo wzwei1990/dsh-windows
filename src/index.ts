@@ -1,10 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createHash } from 'node:crypto'
-import { readFile, readdir, stat, unlink } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { activeWindow, captureWindow, listWindows, readWindowText, screenshot } from './windows.js'
+import { dirname, join } from 'node:path'
+import { activeWindow, captureWindow, listWindows, ocrImage, readWindowText, screenshot } from './windows.js'
 import { listMicrophones, recordMicrophone } from './audio.js'
 import { startMicVad } from './mic.js'
 import { askCompanion, ensureCompanionAgent, type CompanionHandle } from './companion.js'
@@ -30,7 +30,30 @@ interface Observation {
 
 const OBSERVATION_TTL_MS = 5 * 60_000
 const OBSERVATION_MAX = 120
+const OBSERVATION_FILE_MAX_BYTES = 2 * 1024 * 1024
+const OBSERVATION_FILE_KEEP = 500
+let compacting = false
+
+/** observations.jsonl 超过 2MB 时只保留最后 500 行，避免无限增长。 */
+async function compactObservations(file: string): Promise<void> {
+  if (compacting) return
+  compacting = true
+  try {
+    const info = await stat(file)
+    if (info.size <= OBSERVATION_FILE_MAX_BYTES) return
+    const raw = await readFile(file, 'utf8')
+    const lines = raw.split('\n').filter(line => line.trim() !== '').slice(-OBSERVATION_FILE_KEEP)
+    const tmp = file + '.tmp'
+    await writeFile(tmp, lines.join('\n') + '\n', 'utf8')
+    await rename(tmp, file)
+  } catch {
+    // 轮转失败不影响观察
+  } finally {
+    compacting = false
+  }
+}
 const observations: Observation[] = []
+let observationFile: string | undefined
 const heard: Array<{ at: number; path: string; ms: number; text?: string; error?: string }> = []
 
 function resultText(value: unknown): string {
@@ -58,10 +81,40 @@ async function transcribe(ctx: Context, path: string): Promise<string> {
 
 function rememberObservation(window: Observation['window'], hash: string, text: string[], path?: string): void {
   const now = Date.now()
-  observations.push({ at: now, window, hash, text: text.map(line => line.slice(0, 800)), ...(path === undefined ? {} : { path }) })
+  const entry: Observation = { at: now, window, hash, text: text.map(line => line.slice(0, 800)), ...(path === undefined ? {} : { path }) }
+  observations.push(entry)
+  if (observationFile !== undefined) {
+    void mkdir(dirname(observationFile), { recursive: true })
+      .then(async () => {
+        const file = observationFile as string
+        await appendFile(file, JSON.stringify(entry) + '\n', 'utf8')
+        await compactObservations(file)
+      })
+      .catch(() => undefined)
+  }
   while (observations.length > 0 && (observations.length > OBSERVATION_MAX || now - (observations[0]?.at ?? now) > OBSERVATION_TTL_MS)) {
     const dropped = observations.shift()
     if (dropped?.path !== undefined) void unlink(dropped.path).catch(() => undefined)
+  }
+}
+
+/** 启动时把最近的观察记录读回内存（只取最后 120 条）。 */
+async function loadObservations(file: string): Promise<void> {
+  try {
+    const raw = await readFile(file, 'utf8')
+    const rows = raw.split('\n').filter(line => line.trim() !== '').slice(-120)
+    for (const line of rows) {
+      try {
+        const parsed = JSON.parse(line) as Observation
+        if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.text)) observations.push(parsed)
+      } catch {
+        // 跳过坏行
+      }
+    }
+    while (observations.length > OBSERVATION_MAX) observations.shift()
+    await compactObservations(file)
+  } catch {
+    // 没有历史文件
   }
 }
 
@@ -118,6 +171,16 @@ function resolveConfig(input: ConfigShape): ConfigShape {
 
 export function apply(ctx: Context, inputConfig: ConfigShape): void {
   const config = resolveConfig(inputConfig)
+  const root = config.companionRoot.trim() !== '' ? config.companionRoot : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
+  observationFile = join(root, 'notes', 'observations.jsonl')
+  const spaceFile = join(root, 'notes', 'space.json')
+  void loadObservations(observationFile)
+  if (config.companionSpaceId.trim() === '') {
+    void readFile(spaceFile, 'utf8').then(raw => {
+      const parsed = JSON.parse(raw) as { id?: unknown }
+      if (typeof parsed.id === 'string' && parsed.id !== '') config.companionSpaceId = parsed.id
+    }).catch(() => undefined)
+  }
   // 观察与“主动搭话”解耦：观察有独立开关，默认关闭；companionEnabled 只管是否开口
   if (config.enabled && config.observeEnabled) {
     const allow = allowList(config.allowProcesses)
@@ -140,7 +203,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
           lastHash = shot.hash
           const text = await readWindowText(win, 40)
           rememberObservation(win, shot.hash, text, shot.path)
-          maybeSpeak(win, text)
+          maybeSpeak(win, text, shot.path)
         } catch {
           // 观察失败静默；不打断宿主
         } finally {
@@ -154,6 +217,12 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
   void pruneMedia()
   const pruneTimer = setInterval(() => { void pruneMedia() }, 5 * 60_000)
   pruneTimer.unref()
+  // 每 6 小时让 companion 合并一次长期记忆（模型在轮内自己 recall/remember）
+  const compactTimer = setInterval(() => {
+    if (companion === undefined || !config.companionEnabled || config.companionSpaceId.trim() === '') return
+    void askCompanion(companion, '整理长期记忆：用 mnemon_recall 查最近 24 小时 windows-companion 的记忆，合并重复/过时内容，保留偏好和重要事件，用 mnemon_remember 写回 1~3 条；不要记流水账，不要记密码/支付/私聊正文。整理完不用说话。').catch(() => undefined)
+  }, 6 * 60 * 60_000)
+  compactTimer.unref()
   let companion: CompanionHandle | undefined
   const companionState: { status: string; detail: string; sessionId?: string; cwd?: string } = { status: config.companionEnabled ? 'starting' : 'off', detail: '' }
   let lastSpokeAt = 0
@@ -161,7 +230,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
   let spokeThisHour = 0
   if (config.enabled && config.companionEnabled) {
     void ensureCompanionAgent(ctx, {
-      root: config.companionRoot.trim() !== '' ? config.companionRoot : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows'),
+      root,
       provider: config.companionProvider,
       model: config.companionModel,
       log: message => console.log('[dsh-windows] ' + message),
@@ -181,7 +250,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       companionState.detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
     })
   }
-  const maybeSpeak = (win: { process: string; title: string }, text: string[]): void => {
+  const maybeSpeak = (win: { process: string; title: string }, text: string[], imagePath?: string): void => {
     if (companion === undefined || !config.companionEnabled) return
     if (quietNow(config.companionQuietHours)) return
     const now = Date.now()
@@ -192,8 +261,31 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     lastSpokeAt = now
     spokeThisHour += 1
     const context = text.slice(0, 20).join('\n')
-    void askCompanion(companion, '你看到：' + win.process + ' | ' + win.title + '\n最近文字：\n' + context + '\n如果此刻值得搭一句话，就用 tts_speak 说一句自然口语；不值得就什么都不要做。不要解释。').catch(() => undefined)
+    const memoryRule = config.companionSpaceId.trim() === ''
+      ? '\n本陪伴还没有记忆空间：先调 mnemon_memory_body_create({ name: "windows-companion", description: "Windows 桌面陪伴记忆" })，再调 mnemon_memory_body_update({ memoryBodyId: <返回 id>, active: true })，然后调 windows_set_memory_space({ space_id: <返回 id> })。做完这些再决定要不要说话。'
+      : '\n记忆空间：' + config.companionSpaceId + '。开口前如果需要过去的信息，先 mnemon_recall；说完如果出现值得长期记住的事实/偏好，调 mnemon_remember 记 1 条（category=fact 或 preference，importance=3，tags 含 windows-companion）。不要记密码、支付、私聊正文。'
+    const prompt = '你看到：' + win.process + ' | ' + win.title + '\n最近文字：\n' + context + memoryRule + '\n如果此刻值得搭一句话，就用 tts_speak 说一句自然口语；不值得就什么都不要做。不要解释。'
+    void askCompanion(companion, prompt, config.companionSendImage ? imagePath : undefined, ctx).catch(() => undefined)
   }
+
+  ctx.tools.register(defineTool({
+    name: 'windows_set_memory_space',
+    description: '保存 companion 的 mnemon 记忆空间 id（模型创建空间后调用一次），写入 notes/space.json。',
+    parameters: {
+      space_id: { type: 'string', description: 'mnemon 记忆空间 id' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async (args) => {
+      const input = args as { space_id?: string }
+      const id = input.space_id?.trim() ?? ''
+      if (id === '') throw new Error('space_id 不能为空')
+      config.companionSpaceId = id
+      await mkdir(dirname(spaceFile), { recursive: true })
+      await writeFile(spaceFile, JSON.stringify({ id }, null, 2) + '\n', 'utf8')
+      return '已保存 companion 记忆空间: ' + id
+    },
+  }))
 
   ctx.tools.register(defineTool({
     name: 'windows_companion_status',
@@ -463,6 +555,22 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     execute: async () => {
       const rows = await listMicrophones()
       return rows.length === 0 ? '没有找到麦克风' : rows.join('\n')
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'windows_ocr',
+    description: '用 Windows 自带 OCR 识别一张截图里的文字（本地，不花 token）；传截图路径。',
+    parameters: {
+      path: { type: 'string', description: '截图文件路径' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async (args) => {
+      const input = args as { path?: string }
+      if (input.path === undefined || input.path.trim() === '') throw new Error('path 不能为空')
+      const text = await ocrImage(input.path)
+      return text.trim() === '' ? 'OCR 没有识别到文字' : text
     },
   }))
 

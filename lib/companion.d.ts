@@ -19,4 +19,4 @@ export declare function ensureCompanionAgent(ctx: Context, opts: {
     preset?: string;
     log?: (message: string) => void;
 }): Promise<CompanionHandle | undefined>;
-export declare function askCompanion(handle: CompanionHandle, prompt: string): Promise<void>;
+export declare function askCompanion(handle: CompanionHandle, prompt: string, imagePath?: string, ctx?: Context): Promise<void>;

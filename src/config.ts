@@ -21,6 +21,10 @@ export interface Config {
   /** companion 会话模型（空=DSH 默认）。 */
   companionProvider: string
   companionModel: string
+  /** 搭话时是否附当前截图（只当前一帧）。 */
+  companionSendImage: boolean
+  /** mnemon 记忆空间 id；空=不启用长期记忆。 */
+  companionSpaceId: string
   /** 麦克风模式：off / vad（连续监听，检测到说话才录）。 */
   micMode: string
   /** 麦克风设备名；空=自动选。 */
@@ -49,6 +53,8 @@ export const Config = z.object({
   companionRoot: z.string().default('').description('companion 工作区根目录（空=~/.dsh/dsh-windows）').volatile(),
   companionProvider: z.string().default('').description('companion 会话 provider（空=DSH 默认）').volatile(),
   companionModel: z.string().default('').description('companion 会话 model（空=DSH 默认）').volatile(),
+  companionSendImage: z.boolean().default(false).description('搭话时附当前一帧截图（默认关，省 token）').volatile(),
+  companionSpaceId: z.string().default('').description('mnemon 记忆空间 id（空=不启用长期记忆）').volatile(),
   micMode: z.union([z.const('off'), z.const('vad')]).default('off')
     .description('麦克风：off 关闭 / vad 连续监听（检测到说话才录）').volatile(),
   micDevice: z.string().default('')
