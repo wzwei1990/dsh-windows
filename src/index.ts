@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { activeWindow, captureWindow, listWindows, readWindowText, screenshot } from './windows.js'
@@ -59,7 +59,29 @@ async function transcribe(ctx: Context, path: string): Promise<string> {
 function rememberObservation(window: Observation['window'], hash: string, text: string[], path?: string): void {
   const now = Date.now()
   observations.push({ at: now, window, hash, text: text.map(line => line.slice(0, 800)), ...(path === undefined ? {} : { path }) })
-  while (observations.length > 0 && (observations.length > OBSERVATION_MAX || now - (observations[0]?.at ?? now) > OBSERVATION_TTL_MS)) observations.shift()
+  while (observations.length > 0 && (observations.length > OBSERVATION_MAX || now - (observations[0]?.at ?? now) > OBSERVATION_TTL_MS)) {
+    const dropped = observations.shift()
+    if (dropped?.path !== undefined) void unlink(dropped.path).catch(() => undefined)
+  }
+}
+
+/** 清理 dsh-windows 临时目录里超过 10 分钟的截图/音频，避免磁盘堆积。 */
+async function pruneMedia(): Promise<void> {
+  const dir = join(tmpdir(), 'dsh-windows')
+  const cutoff = Date.now() - 10 * 60_000
+  try {
+    for (const name of await readdir(dir)) {
+      const path = join(dir, name)
+      try {
+        const info = await stat(path)
+        if (info.isFile() && info.mtimeMs < cutoff) await unlink(path)
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // 目录不存在
+  }
 }
 
 export const name = 'dsh-windows'
@@ -129,6 +151,9 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     timer.unref()
   }
 
+  void pruneMedia()
+  const pruneTimer = setInterval(() => { void pruneMedia() }, 5 * 60_000)
+  pruneTimer.unref()
   let companion: CompanionHandle | undefined
   let lastSpokeAt = 0
   let spokeHour = -1
@@ -139,7 +164,11 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       provider: config.companionProvider,
       model: config.companionModel,
       log: message => console.log('[dsh-windows] ' + message),
-    }).then(handle => { companion = handle }).catch(() => undefined)
+    }).then(handle => {
+      companion = handle
+      if (handle === undefined) console.log('[dsh-windows] companion 会话创建失败')
+      else console.log('[dsh-windows] companion 会话就绪: ' + handle.sessionId + '（' + handle.cwd + '）')
+    }).catch(error => console.log('[dsh-windows] companion 会话异常: ' + (error instanceof Error ? error.message : String(error))))
   }
   const maybeSpeak = (win: { process: string; title: string }, text: string[]): void => {
     if (companion === undefined || !config.companionEnabled) return

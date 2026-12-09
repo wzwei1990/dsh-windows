@@ -80,9 +80,9 @@
           { section: '麦克风' },
           {
             key: 'micMode',
-            label: '麦克风模式：off 关闭 / vad 连续监听（检测到说话才录）',
-            kind: 'text',
-            placeholder: 'off',
+            label: '麦克风模式',
+            kind: 'select',
+            options: [['off', '关闭'], ['vad', '连续监听（检测到说话才录）']],
           },
           {
             key: 'micDevice',
@@ -177,7 +177,14 @@
               field.hint === undefined ? null : react.createElement('p', { style: style.hint }, field.hint))
           }
           let control
-          if (field.kind === 'number') {
+          if (field.kind === 'select') {
+            control = react.createElement('select', {
+              id, style: style.input,
+              value: value == null ? '' : String(value),
+              onChange: (event) => onChange(field.key, event.target.value),
+            }, (field.options || []).map(([optionValue, optionLabel]) =>
+              react.createElement('option', { key: optionValue, value: optionValue }, optionLabel)))
+          } else if (field.kind === 'number') {
             control = react.createElement('input', {
               id, type: 'number', style: style.input, value: value == null ? '' : String(value),
               onChange: (event) => onChange(field.key, event.target.value === '' ? undefined : Number(event.target.value)),
