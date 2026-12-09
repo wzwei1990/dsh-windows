@@ -36,6 +36,11 @@
           },
           { section: '陪伴' },
           {
+            key: 'observeEnabled',
+            label: '后台观察（每 5 秒截图并记录，默认关闭）',
+            kind: 'boolean',
+          },
+          {
             key: 'companionEnabled',
             label: '允许主动搭话（频率与静默时段都满足时才开口；后台观察不受此限制）',
             kind: 'boolean',

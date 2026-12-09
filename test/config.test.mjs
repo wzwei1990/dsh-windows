@@ -4,6 +4,7 @@ import { Config } from '../lib/config.js'
 
 const DEFAULTS = {
   enabled: true,
+  observeEnabled: false,
   companionEnabled: false,
   companionObserveSeconds: 5,
   companionRoot: '',

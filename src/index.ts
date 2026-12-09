@@ -118,8 +118,8 @@ function resolveConfig(input: ConfigShape): ConfigShape {
 
 export function apply(ctx: Context, inputConfig: ConfigShape): void {
   const config = resolveConfig(inputConfig)
-  // 观察与“主动搭话”解耦：只要总开关开着，就按间隔观察；companionEnabled 只管是否开口
-  if (config.enabled) {
+  // 观察与“主动搭话”解耦：观察有独立开关，默认关闭；companionEnabled 只管是否开口
+  if (config.enabled && config.observeEnabled) {
     const allow = allowList(config.allowProcesses)
     const interval = Math.max(2, Math.min(60, config.companionObserveSeconds)) * 1000
     let lastHash = ''
@@ -155,6 +155,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
   const pruneTimer = setInterval(() => { void pruneMedia() }, 5 * 60_000)
   pruneTimer.unref()
   let companion: CompanionHandle | undefined
+  const companionState: { status: string; detail: string; sessionId?: string; cwd?: string } = { status: config.companionEnabled ? 'starting' : 'off', detail: '' }
   let lastSpokeAt = 0
   let spokeHour = -1
   let spokeThisHour = 0
@@ -166,9 +167,19 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       log: message => console.log('[dsh-windows] ' + message),
     }).then(handle => {
       companion = handle
-      if (handle === undefined) console.log('[dsh-windows] companion 会话创建失败')
-      else console.log('[dsh-windows] companion 会话就绪: ' + handle.sessionId + '（' + handle.cwd + '）')
-    }).catch(error => console.log('[dsh-windows] companion 会话异常: ' + (error instanceof Error ? error.message : String(error))))
+      if (handle === undefined) {
+        companionState.status = 'failed'
+        companionState.detail = 'ensureCompanionAgent 返回 undefined（宿主 agents 或默认模型不可用）'
+      } else {
+        companionState.status = 'ready'
+        companionState.detail = ''
+        companionState.sessionId = handle.sessionId
+        companionState.cwd = handle.cwd
+      }
+    }).catch(error => {
+      companionState.status = 'error'
+      companionState.detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    })
   }
   const maybeSpeak = (win: { process: string; title: string }, text: string[]): void => {
     if (companion === undefined || !config.companionEnabled) return
@@ -183,6 +194,15 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     const context = text.slice(0, 20).join('\n')
     void askCompanion(companion, '你看到：' + win.process + ' | ' + win.title + '\n最近文字：\n' + context + '\n如果此刻值得搭一句话，就用 tts_speak 说一句自然口语；不值得就什么都不要做。不要解释。').catch(() => undefined)
   }
+
+  ctx.tools.register(defineTool({
+    name: 'windows_companion_status',
+    description: '查看 companion 会话是否创建成功、失败原因、sessionId 和工作区路径。',
+    parameters: {},
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async () => JSON.stringify({ ...companionState, companionEnabled: config.companionEnabled }, null, 2),
+  }))
 
   ctx.tools.register(defineTool({
     name: 'windows_list',

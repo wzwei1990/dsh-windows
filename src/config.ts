@@ -10,6 +10,8 @@ import z from '@deepseek-ai/schemastery'
 export interface Config {
   /** 总开关：关掉后桌面观察 / 陪伴不再工作（插件仍加载，随时可开）。 */
   enabled: boolean
+  /** 后台观察开关（截图/记录），默认关闭。 */
+  observeEnabled: boolean
   /** 允许主动搭话：后台观察独立运行，此开关只控制是否开口。 */
   companionEnabled: boolean
   /** 后台观察间隔（秒）。 */
@@ -38,6 +40,8 @@ export interface Config {
 export const Config = z.object({
   enabled: z.boolean().default(true)
     .description('总开关：关掉后桌面观察 / 陪伴不再工作（插件仍加载，随时可开）').volatile(),
+  observeEnabled: z.boolean().default(false)
+    .description('后台观察：允许每 observeSeconds 截图并记录，默认关闭').volatile(),
   companionEnabled: z.boolean().default(false)
     .description('允许主动搭话：后台观察独立运行，此开关只控制是否开口').volatile(),
   companionObserveSeconds: z.natural().default(5)
