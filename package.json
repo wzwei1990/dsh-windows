@@ -10,13 +10,18 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./client": {
+      "default": "./client/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "client",
     "dsh.plugin.json",
     "README.md",
-    "docs"
+    "docs",
+    "skills"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -25,6 +30,15 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings-plugins"
+      ]
+    }
   },
   "keywords": [
     "dsh",
