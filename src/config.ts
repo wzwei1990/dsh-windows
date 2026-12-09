@@ -10,11 +10,22 @@ import z from '@deepseek-ai/schemastery'
 export interface Config {
   /** 总开关：关掉后桌面观察 / 陪伴不再工作（插件仍加载，随时可开）。 */
   enabled: boolean
-  /** 陪伴主动观察：允许在频率与静默时段都满足时主动看一眼桌面。 */
+  /** 允许主动搭话：后台观察独立运行，此开关只控制是否开口。 */
   companionEnabled: boolean
-  /** 两次主动观察之间的最小间隔（分钟）。 */
+  /** 后台观察间隔（秒）。 */
+  companionObserveSeconds: number
+  /** companion 工作区根目录；空=~/.dsh/dsh-windows。 */
+  companionRoot: string
+  /** companion 会话模型（空=DSH 默认）。 */
+  companionProvider: string
+  companionModel: string
+  /** 麦克风模式：off / vad（连续监听，检测到说话才录）。 */
+  micMode: string
+  /** 麦克风设备名；空=自动选。 */
+  micDevice: string
+  /** 两次主动搭话之间的最小间隔（分钟）。 */
   companionMinMinutes: number
-  /** 每小时最多主动观察几次。 */
+  /** 每小时最多主动搭话几次。 */
   companionMaxPerHour: number
   /** 静默时段，如 "00:00-08:00"；留空=不限。 */
   companionQuietHours: string
@@ -28,13 +39,22 @@ export const Config = z.object({
   enabled: z.boolean().default(true)
     .description('总开关：关掉后桌面观察 / 陪伴不再工作（插件仍加载，随时可开）').volatile(),
   companionEnabled: z.boolean().default(false)
-    .description('陪伴主动观察：允许在频率与静默时段都满足时主动看一眼桌面').volatile(),
+    .description('允许主动搭话：后台观察独立运行，此开关只控制是否开口').volatile(),
+  companionObserveSeconds: z.natural().default(5)
+    .description('后台观察间隔（秒，默认 5，范围 2~60）').volatile(),
+  companionRoot: z.string().default('').description('companion 工作区根目录（空=~/.dsh/dsh-windows）').volatile(),
+  companionProvider: z.string().default('').description('companion 会话 provider（空=DSH 默认）').volatile(),
+  companionModel: z.string().default('').description('companion 会话 model（空=DSH 默认）').volatile(),
+  micMode: z.union([z.const('off'), z.const('vad')]).default('off')
+    .description('麦克风：off 关闭 / vad 连续监听（检测到说话才录）').volatile(),
+  micDevice: z.string().default('')
+    .description('麦克风设备名（留空自动选）').volatile(),
   companionMinMinutes: z.natural().default(3)
-    .description('两次主动观察之间的最小间隔（分钟，默认 3）').volatile(),
+    .description('两次主动搭话之间的最小间隔（分钟，默认 3）').volatile(),
   companionMaxPerHour: z.natural().default(4)
-    .description('每小时最多主动观察几次（默认 4）').volatile(),
+    .description('每小时最多主动搭话几次（默认 4）').volatile(),
   companionQuietHours: z.string().default('00:00-08:00')
-    .description('主动观察静默时段，如 00:00-08:00（可用逗号分隔多段）；留空=不限').volatile(),
+    .description('主动搭话静默时段，如 00:00-08:00（可用逗号分隔多段）；留空=不限').volatile(),
   allowProcesses: z.string().default('')
     .description('窗口进程白名单（逗号分隔，如 wechat.exe, chrome.exe）；留空=只读模式，不限制观察').volatile(),
   allowInput: z.boolean().default(false)

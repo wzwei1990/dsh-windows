@@ -43,6 +43,7 @@ public class DshWin {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
 
   public static string List() {
     var lines = new List<string>();
@@ -145,7 +146,14 @@ if ($w -le 0 -or $hh -le 0) { throw '窗口已最小化或尺寸为 0' }
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap $w, $hh
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+if ([DshWin]::GetForegroundWindow() -eq $h) {
+  $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+} else {
+  $hdc = $g.GetHdc()
+  $ok = [DshWin]::PrintWindow($h, $hdc, 2)
+  $g.ReleaseHdc($hdc)
+  if (-not $ok) { $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size) }
+}
 $bmp.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()
 [pscustomobject]@{ Width = $w; Height = $hh } | ConvertTo-Json -Compress

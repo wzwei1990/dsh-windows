@@ -31,6 +31,10 @@ This plugin is the shared Windows I/O layer. Model adapters (DeepSeek V4.1 Flash
 | `windows_text` | Read a window's UI Automation control text (titles/lists/buttons), read-only |
 | `windows_context` | One call: window + screenshot + hash + UIA text (companion/game loop entry) |
 | `windows_wait_change` | Wait until the window changes (up to 30s default), return new shot/hash/text |
+| `windows_recent` | Query the rolling 5-minute observation buffer (for "what did that NPC just say") |
+| `windows_microphones` | List microphone device names |
+| `windows_listen` | Record microphone audio to wav (default 8s); transcribe with `tts_transcribe` |
+| `windows_heard` | List recent VAD speech segments (wav paths) for `tts_transcribe` |
 | `windows_active` | Return the current foreground window |
 
 ## Development

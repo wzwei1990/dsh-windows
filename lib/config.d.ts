@@ -8,11 +8,22 @@ import z from '@deepseek-ai/schemastery';
 export interface Config {
     /** 总开关：关掉后桌面观察 / 陪伴不再工作（插件仍加载，随时可开）。 */
     enabled: boolean;
-    /** 陪伴主动观察：允许在频率与静默时段都满足时主动看一眼桌面。 */
+    /** 允许主动搭话：后台观察独立运行，此开关只控制是否开口。 */
     companionEnabled: boolean;
-    /** 两次主动观察之间的最小间隔（分钟）。 */
+    /** 后台观察间隔（秒）。 */
+    companionObserveSeconds: number;
+    /** companion 工作区根目录；空=~/.dsh/dsh-windows。 */
+    companionRoot: string;
+    /** companion 会话模型（空=DSH 默认）。 */
+    companionProvider: string;
+    companionModel: string;
+    /** 麦克风模式：off / vad（连续监听，检测到说话才录）。 */
+    micMode: string;
+    /** 麦克风设备名；空=自动选。 */
+    micDevice: string;
+    /** 两次主动搭话之间的最小间隔（分钟）。 */
     companionMinMinutes: number;
-    /** 每小时最多主动观察几次。 */
+    /** 每小时最多主动搭话几次。 */
     companionMaxPerHour: number;
     /** 静默时段，如 "00:00-08:00"；留空=不限。 */
     companionQuietHours: string;
@@ -24,6 +35,12 @@ export interface Config {
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     enabled: z<boolean, boolean, "volatile-defined">;
     companionEnabled: z<boolean, boolean, "volatile-defined">;
+    companionObserveSeconds: z<number, number, "volatile-defined">;
+    companionRoot: z<string, string, "volatile-defined">;
+    companionProvider: z<string, string, "volatile-defined">;
+    companionModel: z<string, string, "volatile-defined">;
+    micMode: z<"off" | "vad", "off" | "vad", "volatile-defined">;
+    micDevice: z<string, string, "volatile-defined">;
     companionMinMinutes: z<number, number, "volatile-defined">;
     companionMaxPerHour: z<number, number, "volatile-defined">;
     companionQuietHours: z<string, string, "volatile-defined">;
@@ -32,6 +49,12 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
 }>>, Schemastery.ObjectT<NoInfer<{
     enabled: z<boolean, boolean, "volatile-defined">;
     companionEnabled: z<boolean, boolean, "volatile-defined">;
+    companionObserveSeconds: z<number, number, "volatile-defined">;
+    companionRoot: z<string, string, "volatile-defined">;
+    companionProvider: z<string, string, "volatile-defined">;
+    companionModel: z<string, string, "volatile-defined">;
+    micMode: z<"off" | "vad", "off" | "vad", "volatile-defined">;
+    micDevice: z<string, string, "volatile-defined">;
     companionMinMinutes: z<number, number, "volatile-defined">;
     companionMaxPerHour: z<number, number, "volatile-defined">;
     companionQuietHours: z<string, string, "volatile-defined">;

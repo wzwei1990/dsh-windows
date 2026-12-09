@@ -14,7 +14,11 @@
       "windows_capture",
       "windows_text",
       "windows_context",
-      "windows_wait_change"
+      "windows_wait_change",
+      "windows_recent",
+      "windows_listen",
+      "windows_microphones",
+      "windows_heard"
     ],
     "skills": [
       "companion"

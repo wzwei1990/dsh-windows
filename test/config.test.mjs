@@ -5,6 +5,12 @@ import { Config } from '../lib/config.js'
 const DEFAULTS = {
   enabled: true,
   companionEnabled: false,
+  companionObserveSeconds: 5,
+  companionRoot: '',
+  companionProvider: '',
+  companionModel: '',
+  micMode: 'off',
+  micDevice: '',
   companionMinMinutes: 3,
   companionMaxPerHour: 4,
   companionQuietHours: '00:00-08:00',

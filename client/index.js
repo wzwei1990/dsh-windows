@@ -37,18 +37,18 @@
           { section: '陪伴' },
           {
             key: 'companionEnabled',
-            label: '陪伴主动观察（频率与静默时段都满足时才主动看一眼桌面）',
+            label: '允许主动搭话（频率与静默时段都满足时才开口；后台观察不受此限制）',
             kind: 'boolean',
-            hint: '关 = 只在明确调用 windows_* 工具时看屏幕；开 = 允许按下面的节奏主动观察。',
+            hint: '关 = 只在明确调用 windows_* 工具时看屏幕；开 = 按下面的节奏主动搭话。后台观察始终由画面变化触发。',
           },
           {
             key: 'companionMinMinutes',
-            label: '两次主动观察的最小间隔（分钟，默认 3）',
+            label: '两次主动搭话的最小间隔（分钟，默认 3）',
             kind: 'number',
           },
           {
             key: 'companionMaxPerHour',
-            label: '每小时最多主动观察几次（默认 4）',
+            label: '每小时最多主动搭话几次（默认 4）',
             kind: 'number',
           },
           {
