@@ -1,0 +1,5 @@
+# dsh-windows 的 bundle patch（package.json 里 dsh.bundle.patch 指向本文件）。
+# 宿主加载 profile 时把下面这行插进组合，按裸包名从 profile 的 node_modules 解析。
+- insert:
+  - id: dsh-windows
+    name: 'dsh-windows'
