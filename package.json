@@ -1,6 +1,6 @@
 {
   "name": "dsh-windows",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Windows desktop control for DeepSeek Harness: read-only window list and screenshots first, gated input later.",
   "type": "module",
   "main": "lib/index.js",
@@ -22,8 +22,7 @@
     "README.md",
     "docs",
     "skills",
-    "cordis.patch.yml",
-    "scripts"
+    "cordis.patch.yml"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

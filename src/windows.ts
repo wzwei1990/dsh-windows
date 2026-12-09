@@ -212,13 +212,37 @@ $out | ConvertTo-Json -Compress
   return rows.map(value => String(value)).filter(value => value.trim() !== '')
 }
 
+export type SheetLayout = 1 | 2 | 4 | 6 | 9
 
-/** Windows 自带 OCR：调用随包 scripts/ocr.ps1。 */
-export async function ocrImage(path: string): Promise<string> {
-  const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'ocr.ps1')
-  const { stdout } = await run('powershell.exe', [
-    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', script, '-Path', path.replaceAll('/', '\\'),
-  ], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
-  return stdout.trim()
+/** 把截图拼成联系表；布局 1/2/4/6/9，按格数自动补重复帧。 */
+export async function contactSheet(paths: string[], out: string, layout?: SheetLayout, labels?: string[]): Promise<string> {
+  if (paths.length === 0) throw new Error('没有可拼接的截图')
+  const count = layout ?? (paths.length <= 1 ? 1 : paths.length <= 2 ? 2 : paths.length <= 4 ? 4 : paths.length <= 6 ? 6 : 9)
+  const list = [...paths]
+  while (list.length < count) list.push(list[list.length - 1] as string)
+  const cell = count === 1 ? '1280:720' : count === 2 ? '960:540' : '640:360'
+  const cols = count === 1 ? 1 : count === 2 ? 2 : count === 6 ? 3 : count === 9 ? 3 : 2
+  const rows = count === 1 ? 1 : count === 2 ? 1 : count === 6 ? 2 : count === 9 ? 3 : 2
+  const args: string[] = ['-y', '-hide_banner', '-loglevel', 'error']
+  for (const path of list.slice(0, count)) args.push('-i', path)
+  const scales = Array.from({ length: count }, (_, i) => {
+    const label = labels?.[i]?.trim() ?? ''
+    const text = label === '' ? '' : ',drawtext=fontfile=C\\:/Windows/Fonts/msyh.ttc:text=\'' + label.replace(/[:'\\]/g, m => '\\' + m) + '\':x=8:y=h-th-8:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.45'
+    return '[' + i + ':v]scale=' + cell + ':force_original_aspect_ratio=decrease,pad=' + cell + ':(ow-iw)/2:(oh-ih)/2' + text + '[v' + i + ']'
+  })
+  const layoutParts: string[] = []
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const x = col === 0 ? '0' : Array.from({ length: col }, () => 'w0').join('+')
+      const y = row === 0 ? '0' : Array.from({ length: row }, () => 'h0').join('+')
+      layoutParts.push(x + '_' + y)
+    }
+  }
+  const inputs = Array.from({ length: count }, (_, i) => '[v' + i + ']').join('')
+  const filter = count === 1
+    ? scales[0] as string
+    : scales.join(';') + ';' + inputs + 'xstack=inputs=' + count + ':layout=' + layoutParts.join('|') + '[out]'
+  args.push('-filter_complex', filter, '-map', count === 1 ? '[v0]' : '[out]', '-frames:v', '1', out)
+  await run('ffmpeg', args, { windowsHide: true, timeout: 30_000 })
+  return out
 }
