@@ -8,8 +8,11 @@ const run = promisify(execFile)
 
 export interface WindowInfo {
   id: number
+  hwnd: number
   process: string
   title: string
+  width: number
+  height: number
 }
 
 const PS_PREFIX = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
@@ -24,93 +27,121 @@ async function powershell(script: string): Promise<string> {
   return stdout.trim()
 }
 
+const WIN_HELPER = `
+Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public class DshWin {
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+
+  public static string List() {
+    var lines = new List<string>();
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var sb = new StringBuilder(512);
+      GetWindowText(h, sb, 512);
+      var title = sb.ToString().Trim();
+      if (title.Length == 0) return true;
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      RECT r;
+      if (!GetWindowRect(h, out r)) return true;
+      int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+      if (w <= 0 || hh <= 0 || w < 40 || hh < 30) return true;
+      string proc = "";
+      try { proc = Process.GetProcessById((int)pid).ProcessName; } catch {}
+      lines.Add(((long)h) + "\\t" + pid + "\\t" + w + "\\t" + hh + "\\t" + proc + "\\t" + title.Replace("\\t", " "));
+      return true;
+    }, IntPtr.Zero);
+    return string.Join("\\n", lines);
+  }
+
+  public static string Active() {
+    var h = GetForegroundWindow();
+    var sb = new StringBuilder(512);
+    GetWindowText(h, sb, 512);
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    string proc = "";
+    try { proc = Process.GetProcessById((int)pid).ProcessName; } catch {}
+    RECT r;
+    GetWindowRect(h, out r);
+    return ((long)h) + "\\t" + pid + "\\t" + (r.Right - r.Left) + "\\t" + (r.Bottom - r.Top) + "\\t" + proc + "\\t" + sb.ToString();
+  }
+}
+"@
+`
+
+function parseWindowLine(line: string): WindowInfo | undefined {
+  const parts = line.split('\t')
+  if (parts.length < 6) return undefined
+  const [hwnd, pid, width, height, process, ...rest] = parts
+  return {
+    hwnd: Number(hwnd ?? 0),
+    id: Number(pid ?? 0),
+    width: Number(width ?? 0),
+    height: Number(height ?? 0),
+    process: String(process ?? ''),
+    title: rest.join('\t').trim(),
+  }
+}
+
 export async function listWindows(): Promise<WindowInfo[]> {
-  const raw = await powershell(
-    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object Id,ProcessName,MainWindowTitle | ConvertTo-Json -Compress",
-  )
-  if (raw === '') return []
-  const parsed = JSON.parse(raw) as unknown
-  const rows = Array.isArray(parsed) ? parsed : [parsed]
+  const raw = await powershell(WIN_HELPER + '\n[DshWin]::List()')
+  const rows = raw.split('\n').map(line => parseWindowLine(line.trim())).filter((row): row is WindowInfo => row !== undefined && row.title !== '')
+  // 兜底：最小化/托盘窗口不会出现在 EnumWindows 的可见列表里，但仍有 MainWindowHandle
+  const fallbackRaw = await powershell("Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object Id,ProcessName,MainWindowTitle,MainWindowHandle | ConvertTo-Json -Compress")
+  if (fallbackRaw !== '') {
+    const parsed = JSON.parse(fallbackRaw) as unknown
+    const extra = Array.isArray(parsed) ? parsed : [parsed]
+    for (const item of extra) {
+      if (item === null || typeof item !== 'object') continue
+      const value = item as Record<string, unknown>
+      const pid = Number(value.Id ?? 0)
+      if (rows.some(row => row.id === pid)) continue
+      const title = String(value.MainWindowTitle ?? '')
+      if (title === '') continue
+      rows.push({ id: pid, hwnd: Number(value.MainWindowHandle ?? 0), process: String(value.ProcessName ?? ''), title, width: 0, height: 0 })
+    }
+  }
   return rows
-    .filter((row): row is Record<string, unknown> => row !== null && typeof row === 'object')
-    .map(row => ({
-      id: Number(row.Id ?? 0),
-      process: String(row.ProcessName ?? ''),
-      title: String(row.MainWindowTitle ?? ''),
-    }))
-    .filter(row => row.title !== '')
 }
 
 export async function activeWindow(): Promise<WindowInfo | undefined> {
-  const raw = await powershell(`
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public class DshWin {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  const raw = await powershell(WIN_HELPER + '\n[DshWin]::Active()')
+  const row = parseWindowLine(raw)
+  return row === undefined || row.title === '' ? undefined : row
 }
-"@
-$h = [DshWin]::GetForegroundWindow()
-$sb = New-Object System.Text.StringBuilder 512
-[void][DshWin]::GetWindowText($h, $sb, 512)
-$p = Get-Process | Where-Object { $_.MainWindowHandle -eq $h } | Select-Object -First 1
-[pscustomobject]@{ Id = if ($p) { $p.Id } else { 0 }; Process = if ($p) { $p.ProcessName } else { '' }; Title = $sb.ToString() } | ConvertTo-Json -Compress
-`)
-  if (raw === '') return undefined
-  const row = JSON.parse(raw) as Record<string, unknown>
-  const title = String(row.Title ?? '')
-  if (title === '') return undefined
-  return { id: Number(row.Id ?? 0), process: String(row.Process ?? ''), title }
-}
-
-export async function screenshot(path: string): Promise<string> {
-  await mkdir(dirname(path), { recursive: true })
-  const escaped = path.replace(/'/g, "''")
-  await powershell(`
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-$bmp.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose()
-$bmp.Dispose()
-`)
-  return path
-}
-
 
 export interface CaptureResult {
   path: string
   hash: string
   width: number
   height: number
-  window?: WindowInfo
+  window: WindowInfo
 }
 
-/** 截指定窗口；找不到/最小化时抛错。 */
+/** 截指定 HWND 窗口；最小化/尺寸为 0 时抛错。 */
 export async function captureWindow(win: WindowInfo, path: string): Promise<CaptureResult> {
   await mkdir(dirname(path), { recursive: true })
   const escaped = path.replace(/'/g, "''")
-  const raw = await powershell(`
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
-public class DshWinRect {
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-}
-"@
-$p = Get-Process -Id ${win.id} -ErrorAction Stop
-$h = $p.MainWindowHandle
-if ($h -eq 0) { throw '窗口已最小化或没有主窗口' }
-$r = New-Object RECT
-[void][DshWinRect]::GetWindowRect($h, [ref]$r)
+  const raw = await powershell(WIN_HELPER + `
+$h = [IntPtr]${win.hwnd}
+$r = New-Object DshWin+RECT
+if (-not [DshWin]::GetWindowRect($h, [ref]$r)) { throw '取窗口位置失败' }
 $w = $r.Right - $r.Left
 $hh = $r.Bottom - $r.Top
-if ($w -le 0 -or $hh -le 0) { throw '窗口尺寸为 0' }
+if ($w -le 0 -or $hh -le 0) { throw '窗口已最小化或尺寸为 0' }
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap $w, $hh
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -130,14 +161,28 @@ $g.Dispose(); $bmp.Dispose()
   }
 }
 
+export async function screenshot(path: string): Promise<string> {
+  await mkdir(dirname(path), { recursive: true })
+  const escaped = path.replace(/'/g, "''")
+  await powershell(`
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$bmp.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose()
+$bmp.Dispose()
+`)
+  return path
+}
 
 /** 只读窗口 UIA 控件树：返回“控件类型 | 文本”，最多 limit 条。 */
 export async function readWindowText(win: WindowInfo, limit = 80): Promise<string[]> {
   const raw = await powershell(`
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, ${win.id})
-$window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+$h = [IntPtr]${win.hwnd}
+$window = [System.Windows.Automation.AutomationElement]::FromHandle($h)
 if ($window -eq $null) { throw '找不到窗口的 UIA 根节点' }
 $all = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 $out = @()
@@ -146,7 +191,7 @@ for ($i = 0; $i -lt $all.Count -and $out.Count -lt ${limit}; $i++) {
   if ($el -eq $null) { continue }
   $name = $el.Current.Name
   if ([string]::IsNullOrWhiteSpace($name)) { continue }
-  $type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+  $type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\\.', ''
   $out += ($type + ' | ' + $name)
 }
 $out | ConvertTo-Json -Compress
