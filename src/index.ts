@@ -138,7 +138,7 @@ async function pruneMedia(): Promise<void> {
 }
 
 export const name = 'dsh-windows'
-export const inject = ['tools', 'agents']
+export const inject = ['tools', 'agents', 'sessionPersistence', 'agentDefaultModel', 'agentPresets', 'attachments']
 
 /**
  * 配置先按只读方式接收：现有 windows_* 工具的行为不变，
