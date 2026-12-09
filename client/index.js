@@ -37,19 +37,19 @@
           { section: '陪伴' },
           {
             key: 'observeEnabled',
-            label: '后台观察（每 5 秒截图并记录，默认关闭）',
+            label: '后台观察（截图并记录，默认关闭）',
             kind: 'boolean',
-          },
-          {
-            key: 'companionEnabled',
-            label: '允许主动搭话（频率与静默时段都满足时才开口；后台观察不受此限制）',
-            kind: 'boolean',
-            hint: '关 = 只在明确调用 windows_* 工具时看屏幕；开 = 按下面的节奏主动搭话。后台观察始终由画面变化触发。',
           },
           {
             key: 'companionObserveSeconds',
             label: '后台观察间隔（秒，默认 5；观察不受搭话频率限制）',
             kind: 'number',
+          },
+          {
+            key: 'companionEnabled',
+            label: '允许主动搭话（频率与静默时段都满足时才开口）',
+            kind: 'boolean',
+            hint: '关 = 只观察不主动说话；开 = 按下面的节奏搭话。',
           },
           {
             key: 'companionMinMinutes',
