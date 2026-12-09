@@ -85,7 +85,17 @@ function quietNow(raw: string, now = new Date()): boolean {
   return false
 }
 
-export function apply(ctx: Context, config: ConfigShape): void {
+function resolveConfig(input: ConfigShape): ConfigShape {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input as unknown as Record<string, unknown>)) {
+    const ref = value as { get?: () => unknown }
+    out[key] = typeof ref?.get === 'function' ? ref.get() : value
+  }
+  return out as unknown as ConfigShape
+}
+
+export function apply(ctx: Context, inputConfig: ConfigShape): void {
+  const config = resolveConfig(inputConfig)
   // 观察与“主动搭话”解耦：只要总开关开着，就按间隔观察；companionEnabled 只管是否开口
   if (config.enabled) {
     const allow = allowList(config.allowProcesses)
