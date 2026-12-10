@@ -149,6 +149,21 @@ function allowList(raw: string): string[] {
   return raw.split(/[,，;\s]+/).map(item => item.trim().toLowerCase()).filter(item => item !== '')
 }
 
+function compactContext(lines: string[]): string {
+  const useful = lines.filter(line => /^(Document|Text|Edit|ListItem|DataItem|Hyperlink|Table|Group)\s*\|/.test(line))
+  const seen = new Set<string>()
+  const picked: string[] = []
+  for (const line of useful) {
+    const text = line.replace(/^[^|]+\|\s*/, '').trim()
+    if (text === '' || seen.has(text)) continue
+    seen.add(text)
+    picked.push(text)
+    if (picked.length >= 8) break
+  }
+  const joined = picked.join(' / ')
+  return joined.length > 600 ? joined.slice(0, 600) + '…' : joined
+}
+
 function quietNow(raw: string, now = new Date()): boolean {
   const minute = now.getHours() * 60 + now.getMinutes()
   for (const part of raw.split(/[,，]/)) {
@@ -184,6 +199,7 @@ async function attachCompanionWorkspace(ctx: Context, cwd: string, sessionId: st
 
 export function apply(ctx: Context, inputConfig: ConfigShape): void {
   const config = resolveConfig(inputConfig)
+  const disposers: Array<() => void> = []
   const root = config.companionRoot.trim() !== '' ? config.companionRoot : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
   observationFile = join(root, 'notes', 'observations.jsonl')
   const spaceFile = join(root, 'notes', 'space.json')
@@ -202,6 +218,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     let lastHwnd = 0
     let observing = false
     const timer = setInterval(() => {
+      if (!config.enabled || !config.observeEnabled) return
       if (observing) return
       observing = true
       void (async () => {
@@ -225,17 +242,20 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       })()
     }, interval)
     timer.unref()
+    disposers.push(() => clearInterval(timer))
   }
 
   void pruneMedia()
   const pruneTimer = setInterval(() => { void pruneMedia() }, 5 * 60_000)
   pruneTimer.unref()
+  disposers.push(() => clearInterval(pruneTimer))
   // 每 6 小时让 companion 合并一次长期记忆（模型在轮内自己 recall/remember）
   const compactTimer = setInterval(() => {
     if (!config.enabled || companion === undefined || !config.companionEnabled || config.companionSpaceId.trim() === '') return
     void askCompanion(companion, '整理长期记忆：用 mnemon_recall 查最近 24 小时 windows-companion 的记忆，合并重复/过时内容，保留偏好和重要事件，用 mnemon_remember 写回 1~3 条；不要记流水账，不要记密码/支付/私聊正文。整理完不用说话。').catch(() => undefined)
   }, 6 * 60 * 60_000)
   compactTimer.unref()
+  disposers.push(() => clearInterval(compactTimer))
   let companion: CompanionHandle | undefined
   let companionStarting: Promise<CompanionHandle | undefined> | undefined
   const companionState: { status: string; detail: string; sessionId?: string; cwd?: string } = { status: 'idle', detail: '' }
@@ -283,7 +303,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     if (spokeThisHour >= Math.max(1, config.companionMaxPerHour)) return
     lastSpokeAt = now
     spokeThisHour += 1
-    const context = text.slice(0, 20).join('\n')
+    const context = compactContext(text)
     const memoryRule = config.companionSpaceId.trim() === ''
       ? '\n本陪伴还没有记忆空间：先调 mnemon_memory_body_create({ name: "windows-companion", description: "Windows 桌面陪伴记忆" })，再调 mnemon_memory_body_update({ memoryBodyId: <返回 id>, active: true })，然后调 windows_set_memory_space({ space_id: <返回 id> })。做完这些再决定要不要说话。'
       : '\n记忆空间：' + config.companionSpaceId + '。开口前如果需要过去的信息，先 mnemon_recall；说完如果出现值得长期记住的事实/偏好，调 mnemon_remember 记 1 条（category=fact 或 preference，importance=3，tags 含 windows-companion）。不要记密码、支付、私聊正文。'
@@ -570,6 +590,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
           },
         })
         const stop = recorder.stop
+        disposers.push(stop)
         ;(ctx as unknown as { onDispose?: (fn: () => void) => void }).onDispose?.(stop)
       } catch {
         // 麦克风不可用不拖垮插件
@@ -643,4 +664,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       return await screenshot(target)
     },
   }))
+  const effect = (ctx as unknown as { effect?: (fn: () => () => void) => void }).effect
+  if (effect !== undefined) effect(() => () => { for (const dispose of disposers) dispose() })
+
 }
