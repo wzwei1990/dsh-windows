@@ -219,7 +219,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
   pruneTimer.unref()
   // 每 6 小时让 companion 合并一次长期记忆（模型在轮内自己 recall/remember）
   const compactTimer = setInterval(() => {
-    if (companion === undefined || !config.companionEnabled || config.companionSpaceId.trim() === '') return
+    if (!config.enabled || companion === undefined || !config.companionEnabled || config.companionSpaceId.trim() === '') return
     void askCompanion(companion, '整理长期记忆：用 mnemon_recall 查最近 24 小时 windows-companion 的记忆，合并重复/过时内容，保留偏好和重要事件，用 mnemon_remember 写回 1~3 条；不要记流水账，不要记密码/支付/私聊正文。整理完不用说话。').catch(() => undefined)
   }, 6 * 60 * 60_000)
   compactTimer.unref()
@@ -262,7 +262,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     })
   }
   const maybeSpeak = async (win: { process: string; title: string }, text: string[], imagePath?: string): Promise<void> => {
-    if (companion === undefined || !config.companionEnabled) return
+    if (!config.enabled || companion === undefined || !config.companionEnabled) return
     if (quietNow(config.companionQuietHours)) return
     const now = Date.now()
     if (now - lastSpokeAt < Math.max(1, config.companionMinMinutes) * 60_000) return
