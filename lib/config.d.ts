@@ -31,6 +31,8 @@ export interface Config {
     companionMinMinutes: number;
     /** 每小时最多主动搭话几次。 */
     companionMaxPerHour: number;
+    /** 基础概率：每小时期望搭话次数。 */
+    companionRatePerHour: number;
     /** 静默时段，如 "00:00-08:00"；留空=不限。 */
     companionQuietHours: string;
     /** 窗口进程白名单（逗号分隔）；留空=只读模式，不限制观察。 */
@@ -52,6 +54,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     micDevice: z<string, string, "volatile-defined">;
     companionMinMinutes: z<number, number, "volatile-defined">;
     companionMaxPerHour: z<number, number, "volatile-defined">;
+    companionRatePerHour: z<number, number, "volatile-defined">;
     companionQuietHours: z<string, string, "volatile-defined">;
     allowProcesses: z<string, string, "volatile-defined">;
     allowInput: z<boolean, boolean, "volatile-defined">;
@@ -69,6 +72,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     micDevice: z<string, string, "volatile-defined">;
     companionMinMinutes: z<number, number, "volatile-defined">;
     companionMaxPerHour: z<number, number, "volatile-defined">;
+    companionRatePerHour: z<number, number, "volatile-defined">;
     companionQuietHours: z<string, string, "volatile-defined">;
     allowProcesses: z<string, string, "volatile-defined">;
     allowInput: z<boolean, boolean, "volatile-defined">;

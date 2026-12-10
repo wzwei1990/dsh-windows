@@ -16,6 +16,7 @@ const DEFAULTS = {
   micDevice: '',
   companionMinMinutes: 3,
   companionMaxPerHour: 4,
+  companionRatePerHour: 2,
   companionQuietHours: '00:00-08:00',
   allowProcesses: '',
   allowInput: false,

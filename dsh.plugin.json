@@ -1,6 +1,6 @@
 {
   "id": "dsh-windows",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "main": "./lib/index.js",
   "description": "Windows desktop control for DeepSeek Harness. Phase 1 is read-only: window list, foreground window, screenshots.",
   "engines": {

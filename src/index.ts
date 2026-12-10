@@ -149,21 +149,6 @@ function allowList(raw: string): string[] {
   return raw.split(/[,，;\s]+/).map(item => item.trim().toLowerCase()).filter(item => item !== '')
 }
 
-function compactContext(lines: string[]): string {
-  const useful = lines.filter(line => /^(Document|Text|Edit|ListItem|DataItem|Hyperlink|Table|Group)\s*\|/.test(line))
-  const seen = new Set<string>()
-  const picked: string[] = []
-  for (const line of useful) {
-    const text = line.replace(/^[^|]+\|\s*/, '').trim()
-    if (text === '' || seen.has(text)) continue
-    seen.add(text)
-    picked.push(text)
-    if (picked.length >= 8) break
-  }
-  const joined = picked.join(' / ')
-  return joined.length > 600 ? joined.slice(0, 600) + '…' : joined
-}
-
 function quietNow(raw: string, now = new Date()): boolean {
   const minute = now.getHours() * 60 + now.getMinutes()
   for (const part of raw.split(/[,，]/)) {
@@ -231,9 +216,8 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
           if (win.hwnd === lastHwnd && shot.hash === lastHash) return
           lastHwnd = win.hwnd
           lastHash = shot.hash
-          const text = await readWindowText(win, 40)
-          rememberObservation(win, shot.hash, text, shot.path)
-          await maybeSpeak(win, text, shot.path)
+          rememberObservation(win, shot.hash, [], shot.path)
+          await maybeSpeak(win, shot.path)
         } catch {
           // 观察失败静默；不打断宿主
         } finally {
@@ -260,6 +244,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
   let companionStarting: Promise<CompanionHandle | undefined> | undefined
   const companionState: { status: string; detail: string; sessionId?: string; cwd?: string } = { status: 'idle', detail: '' }
   let lastSpokeAt = 0
+  let lastConsiderAt = 0
   let spokeHour = -1
   let spokeThisHour = 0
   const ensureCompanion = async (): Promise<CompanionHandle | undefined> => {
@@ -291,23 +276,27 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     }).finally(() => { companionStarting = undefined })
     return companionStarting
   }
-  const maybeSpeak = async (win: { process: string; title: string }, text: string[], imagePath?: string): Promise<void> => {
+  const maybeSpeak = async (win: { process: string; title: string }, imagePath?: string): Promise<void> => {
     if (!config.enabled || !config.companionEnabled) return
-    const handle = await ensureCompanion()
-    if (handle === undefined) return
     if (quietNow(config.companionQuietHours)) return
     const now = Date.now()
     if (now - lastSpokeAt < Math.max(1, config.companionMinMinutes) * 60_000) return
     const hour = new Date(now).getHours()
     if (hour !== spokeHour) { spokeHour = hour; spokeThisHour = 0 }
     if (spokeThisHour >= Math.max(1, config.companionMaxPerHour)) return
+    // 概率触发：不是每次画面变化都调模型
+    const dtSeconds = lastConsiderAt === 0 ? Math.max(1, config.companionObserveSeconds) : Math.max(1, (now - lastConsiderAt) / 1000)
+    lastConsiderAt = now
+    const probability = 1 - Math.exp(-Math.max(0.01, config.companionRatePerHour) * dtSeconds / 3600)
+    if (Math.random() >= probability) return
+    const handle = await ensureCompanion()
+    if (handle === undefined) return
     lastSpokeAt = now
     spokeThisHour += 1
-    const context = compactContext(text)
     const memoryRule = config.companionSpaceId.trim() === ''
       ? '\n本陪伴还没有记忆空间：先调 mnemon_memory_body_create({ name: "windows-companion", description: "Windows 桌面陪伴记忆" })，再调 mnemon_memory_body_update({ memoryBodyId: <返回 id>, active: true })，然后调 windows_set_memory_space({ space_id: <返回 id> })。做完这些再决定要不要说话。'
       : '\n记忆空间：' + config.companionSpaceId + '。开口前如果需要过去的信息，先 mnemon_recall；说完如果出现值得长期记住的事实/偏好，调 mnemon_remember 记 1 条（category=fact 或 preference，importance=3，tags 含 windows-companion）。不要记密码、支付、私聊正文。'
-    const prompt = '你看到：' + win.process + ' | ' + win.title + '\n最近文字：\n' + context + memoryRule + '\n如果此刻值得搭一句话，就用 tts_speak 说一句自然口语；不值得就什么都不要做。不要解释。'
+    const prompt = '你看到：' + win.process + ' | ' + win.title + memoryRule + '\n如果此刻值得搭一句话，就用 tts_speak 说一句自然口语；不值得就什么都不要做。不要解释。'
     let attachment = imagePath
     if (config.companionSendImage) {
       const recent = observations.filter(item => item.path !== undefined).slice(-4)

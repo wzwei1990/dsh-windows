@@ -52,6 +52,11 @@
             hint: '关 = 只观察不主动说话；开 = 按下面的节奏搭话。',
           },
           {
+            key: 'companionRatePerHour',
+            label: '基础概率 λ：每小时期望搭话次数（默认 2）',
+            kind: 'number',
+          },
+          {
             key: 'companionMinMinutes',
             label: '两次主动搭话的最小间隔（分钟，默认 3）',
             kind: 'number',

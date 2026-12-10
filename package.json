@@ -1,6 +1,6 @@
 {
   "name": "dsh-windows",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Windows desktop control for DeepSeek Harness: read-only window list and screenshots first, gated input later.",
   "type": "module",
   "main": "lib/index.js",
