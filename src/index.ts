@@ -138,7 +138,7 @@ async function pruneMedia(): Promise<void> {
 }
 
 export const name = 'dsh-windows'
-export const inject = ['tools', 'agents', 'sessionPersistence', 'agentDefaultModel', 'agentPresets', 'attachments']
+export const inject = ['tools', 'agents', 'workspaceRegistry', 'sessionPersistence', 'agentDefaultModel', 'agentPresets', 'attachments']
 
 /**
  * 配置先按只读方式接收：现有 windows_* 工具的行为不变，
@@ -234,7 +234,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       provider: config.companionProvider,
       model: config.companionModel,
       log: message => console.log('[dsh-windows] ' + message),
-    }).then(handle => {
+    }).then(async handle => {
       companion = handle
       if (handle === undefined) {
         companionState.status = 'failed'
@@ -244,6 +244,17 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
         companionState.detail = ''
         companionState.sessionId = handle.sessionId
         companionState.cwd = handle.cwd
+        const registry = (ctx as unknown as {
+          workspaceRegistry?: {
+            resolveByPath?(path: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> } | undefined>
+            create?(path: string, title?: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> }>
+          }
+        }).workspaceRegistry
+        if (registry !== undefined) {
+          const workspace = (await registry.resolveByPath?.(handle.cwd))
+            ?? (await registry.create?.(handle.cwd, '电脑陪伴'))
+          await workspace?.attachSession?.(handle.sessionId)
+        }
       }
     }).catch(error => {
       companionState.status = 'error'
