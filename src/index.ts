@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -169,6 +170,18 @@ function resolveConfig(input: ConfigShape): ConfigShape {
   return out as unknown as ConfigShape
 }
 
+async function attachCompanionWorkspace(ctx: Context, cwd: string, sessionId: string): Promise<void> {
+  const registry = (ctx as unknown as {
+    workspaceRegistry?: {
+      resolveByPath?(path: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> } | undefined>
+      create?(path: string, title?: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> }>
+    }
+  }).workspaceRegistry
+  if (registry === undefined) return
+  const workspace = (await registry.resolveByPath?.(cwd)) ?? (await registry.create?.(cwd, '电脑陪伴'))
+  await workspace?.attachSession?.(sessionId)
+}
+
 export function apply(ctx: Context, inputConfig: ConfigShape): void {
   const config = resolveConfig(inputConfig)
   const root = config.companionRoot.trim() !== '' ? config.companionRoot : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
@@ -224,12 +237,17 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
   }, 6 * 60 * 60_000)
   compactTimer.unref()
   let companion: CompanionHandle | undefined
-  const companionState: { status: string; detail: string; sessionId?: string; cwd?: string } = { status: config.companionEnabled ? 'starting' : 'off', detail: '' }
+  let companionStarting: Promise<CompanionHandle | undefined> | undefined
+  const companionState: { status: string; detail: string; sessionId?: string; cwd?: string } = { status: 'idle', detail: '' }
   let lastSpokeAt = 0
   let spokeHour = -1
   let spokeThisHour = 0
-  if (config.enabled && config.companionEnabled) {
-    void ensureCompanionAgent(ctx, {
+  const ensureCompanion = async (): Promise<CompanionHandle | undefined> => {
+    if (!config.enabled || !config.companionEnabled) return undefined
+    if (companion !== undefined) return companion
+    if (companionStarting !== undefined) return companionStarting
+    companionState.status = 'starting'
+    companionStarting = ensureCompanionAgent(ctx, {
       root,
       provider: config.companionProvider,
       model: config.companionModel,
@@ -239,30 +257,24 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       if (handle === undefined) {
         companionState.status = 'failed'
         companionState.detail = 'ensureCompanionAgent 返回 undefined（宿主 agents 或默认模型不可用）'
-      } else {
-        companionState.status = 'ready'
-        companionState.detail = ''
-        companionState.sessionId = handle.sessionId
-        companionState.cwd = handle.cwd
-        const registry = (ctx as unknown as {
-          workspaceRegistry?: {
-            resolveByPath?(path: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> } | undefined>
-            create?(path: string, title?: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> }>
-          }
-        }).workspaceRegistry
-        if (registry !== undefined) {
-          const workspace = (await registry.resolveByPath?.(handle.cwd))
-            ?? (await registry.create?.(handle.cwd, '电脑陪伴'))
-          await workspace?.attachSession?.(handle.sessionId)
-        }
+        return undefined
       }
+      companionState.status = 'ready'
+      companionState.sessionId = handle.sessionId
+      companionState.cwd = handle.cwd
+      await attachCompanionWorkspace(ctx, handle.cwd, handle.sessionId).catch(() => undefined)
+      return handle
     }).catch(error => {
       companionState.status = 'error'
       companionState.detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
-    })
+      return undefined
+    }).finally(() => { companionStarting = undefined })
+    return companionStarting
   }
   const maybeSpeak = async (win: { process: string; title: string }, text: string[], imagePath?: string): Promise<void> => {
-    if (!config.enabled || companion === undefined || !config.companionEnabled) return
+    if (!config.enabled || !config.companionEnabled) return
+    const handle = await ensureCompanion()
+    if (handle === undefined) return
     if (quietNow(config.companionQuietHours)) return
     const now = Date.now()
     if (now - lastSpokeAt < Math.max(1, config.companionMinMinutes) * 60_000) return
@@ -288,7 +300,7 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
         }
       }
     }
-    await askCompanion(companion, prompt, attachment, ctx).catch(() => undefined)
+    await askCompanion(handle, prompt, attachment, ctx).catch(() => undefined)
   }
 
   ctx.tools.register(defineTool({
@@ -307,6 +319,18 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
       await mkdir(dirname(spaceFile), { recursive: true })
       await writeFile(spaceFile, JSON.stringify({ id }, null, 2) + '\n', 'utf8')
       return '已保存 companion 记忆空间: ' + id
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'windows_companion_start',
+    description: '按需创建/恢复 companion 会话并挂到工作区（通常第一次搭话会自动调用，这里用于手动启动）。',
+    parameters: {},
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async () => {
+      await ensureCompanion()
+      return JSON.stringify(companionState, null, 2)
     },
   }))
 
@@ -593,9 +617,9 @@ export function apply(ctx: Context, inputConfig: ConfigShape): void {
     execute: async (args) => {
       const input = args as { paths?: string; layout?: number }
       const explicit = input.paths?.split(/[,，]/).map(item => item.trim()).filter(item => item !== '') ?? []
-      const recent = observations.filter(item => item.path !== undefined).slice(-9)
-      const paths = explicit.length > 0 ? explicit : recent.map(item => item.path as string)
-      if (paths.length === 0) return '最近没有可拼接的截图'
+      const recent = observations.filter(item => item.path !== undefined && existsSync(item.path)).slice(-9)
+      const paths = explicit.length > 0 ? explicit.filter(path => existsSync(path)) : recent.map(item => item.path as string)
+      if (paths.length === 0) return '最近没有可拼接的截图（截图可能已被清理）'
       const labels = explicit.length > 0 ? undefined : recent.map(item => new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false }))
       const layout = [1, 2, 4, 6, 9].includes(input.layout ?? 0) ? input.layout as 1 | 2 | 4 | 6 | 9 : undefined
       const out = join(tmpdir(), 'dsh-windows', 'sheet-' + Date.now() + '.png')

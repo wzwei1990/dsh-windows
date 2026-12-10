@@ -1,6 +1,6 @@
 {
   "id": "dsh-windows",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "main": "./lib/index.js",
   "description": "Windows desktop control for DeepSeek Harness. Phase 1 is read-only: window list, foreground window, screenshots.",
   "engines": {
@@ -19,7 +19,8 @@
       "windows_listen",
       "windows_microphones",
       "windows_heard",
-      "windows_contact_sheet"
+      "windows_contact_sheet",
+      "windows_companion_start"
     ],
     "skills": [
       "companion"
