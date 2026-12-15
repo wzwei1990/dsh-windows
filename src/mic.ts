@@ -30,6 +30,8 @@ export interface MicVadOptions {
   device?: string
   threshold?: number
   silenceMs?: number
+  /** 检测到开始说话（用于打断正在播放的 TTS） */
+  onSpeechStart?: () => void
   /** 说完一段后回调 wav 路径 */
   onSegment: (path: string, ms: number) => void
   log?: (message: string) => void
@@ -55,6 +57,7 @@ export function startMicVad(options: MicVadOptions): { stop: () => void } {
     })
     vad = result.state
     if (result.started) {
+      try { options.onSpeechStart?.() } catch { /* 忽略打断回调异常 */ }
       speech = Buffer.from(frame)
       speechMs = FRAME_MS
       return

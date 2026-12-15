@@ -37,10 +37,14 @@ export interface Config {
   persona: string
   /** 是否允许朗读回复（dsh-tts）。 */
   voiceEnabled: boolean
+  /** 语音对话监听（麦克风 VAD，默认关闭；开启后说话会进入语音陪伴会话）。 */
+  voiceListen: boolean
+  /** 麦克风设备名（留空自动选）。 */
+  voiceDevice: string
   /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
   companionRoot: string
-  /** 截图缩放到的最长边像素（越大越清晰、越费 token）。 */
-  screenMaxEdge: number
+  /** 语音陪伴会话挂载到哪个 DSH 工作区（按标题查找；不存在时在该目录创建）。 */
+  companionWorkspace: string
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -57,8 +61,10 @@ export const DEFAULT_CONFIG: Config = {
   companionModel: '',
   persona: DEFAULT_PERSONA,
   voiceEnabled: true,
+  voiceListen: false,
+  voiceDevice: '',
   companionRoot: '',
-  screenMaxEdge: 1280,
+  companionWorkspace: '电脑陪伴',
 }
 
 export const Config = z.object({
@@ -88,8 +94,38 @@ export const Config = z.object({
     .description('陪伴人设：性格、说话风格和边界').volatile(),
   voiceEnabled: z.boolean().default(DEFAULT_CONFIG.voiceEnabled)
     .description('是否允许用 dsh-tts 朗读回复（默认开）').volatile(),
+  voiceListen: z.boolean().default(DEFAULT_CONFIG.voiceListen)
+    .description('语音对话监听：开启后麦克风持续 VAD 识别说话并唤醒语音陪伴会话（默认关闭）').volatile(),
+  voiceDevice: z.string().default(DEFAULT_CONFIG.voiceDevice)
+    .description('麦克风设备名（留空自动选）').volatile(),
   companionRoot: z.string().default(DEFAULT_CONFIG.companionRoot)
     .description('陪伴事件记忆目录（留空=~/.dsh/dsh-windows）').volatile(),
-  screenMaxEdge: z.number().default(DEFAULT_CONFIG.screenMaxEdge)
-    .description('截图最长边像素（默认 1280，范围 640~1920）').volatile(),
+  companionWorkspace: z.string().default(DEFAULT_CONFIG.companionWorkspace)
+    .description('语音陪伴会话挂载的工作区标题（默认：电脑陪伴）').volatile(),
 })
+
+/** 合并宿主传入的配置（兼容 volatile 引用、旧配置缺字段和 YAML 字符串值）。 */
+export function resolveConfig(input: unknown): Config {
+  const merged: Record<string, unknown> = { ...DEFAULT_CONFIG }
+  if (input === null || typeof input !== 'object') return merged as unknown as Config
+  const source = input as Record<string, unknown>
+  for (const key of Object.keys(DEFAULT_CONFIG)) {
+    let raw = source[key]
+    const ref = raw as { get?: () => unknown } | undefined
+    if (typeof ref?.get === 'function') raw = ref.get()
+    if (raw === undefined || raw === null) continue
+    const fallback = (DEFAULT_CONFIG as unknown as Record<string, unknown>)[key]
+    if (typeof fallback === 'boolean') {
+      if (typeof raw === 'boolean') merged[key] = raw
+      else if (raw === 'true') merged[key] = true
+      else if (raw === 'false') merged[key] = false
+    } else if (typeof fallback === 'number') {
+      const value = typeof raw === 'number' ? raw : Number(raw)
+      if (Number.isFinite(value)) merged[key] = value
+    } else if (typeof fallback === 'string') {
+      if (typeof raw === 'string') merged[key] = raw
+      else if (typeof raw === 'number' || typeof raw === 'boolean') merged[key] = String(raw)
+    }
+  }
+  return merged as unknown as Config
+}

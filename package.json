@@ -1,7 +1,7 @@
 {
   "name": "dsh-windows",
-  "version": "0.1.11",
-  "description": "Desktop AI companion for DeepSeek Harness: single-frame screen awareness, proactive speech (off by default), TTS voice and local companion memory.",
+  "version": "0.1.12",
+  "description": "Desktop AI companion orchestrator for DeepSeek Harness: voice companion session, proactive gate (off by default), bridge to CUA, pet-whale and dsh-tts.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -49,7 +49,7 @@
     "dsh",
     "dsh-plugin",
     "windows",
-    "desktop-automation"
+    "desktop-companion"
   ],
   "license": "MIT",
   "devDependencies": {

@@ -1,124 +1,168 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, rm, writeFile, access } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { analyzeScreen, buildSystemPrompt, buildUserPrompt, parseObservation, resolveModelSelection } from '../lib/companion.js'
+import {
+  buildProactivePrompt,
+  buildVoicePrompt,
+  ensureCompanionAgent,
+  resolveTts,
+  sendCompanionPrompt,
+  VOICE_SESSION_ID,
+} from '../lib/companion.js'
 
-test('parseObservation 解析裸 JSON 与 markdown 代码块', () => {
-  const raw = '{"scene":"游戏画面","activity":"打Boss","notable":"残血反杀","speakScore":92,"line":"这波反杀太帅了！","mood":"excited","memory":"今天残血反杀了Boss"}'
-  const obs = parseObservation(raw, { hash: 'abc', window: { title: 'Game', process: 'game' }, at: 123 })
-  assert.equal(obs.scene, '游戏画面')
-  assert.equal(obs.activity, '打Boss')
-  assert.equal(obs.notable, '残血反杀')
-  assert.equal(obs.speakScore, 92)
-  assert.equal(obs.line, '这波反杀太帅了！')
-  assert.equal(obs.mood, 'excited')
-  assert.equal(obs.memory, '今天残血反杀了Boss')
-  assert.equal(obs.hash, 'abc')
-  assert.equal(obs.window.title, 'Game')
-
-  const fenced = parseObservation('```json\n{"scene":"桌面","speakScore":"30","line":""}\n```')
-  assert.equal(fenced.scene, '桌面')
-  assert.equal(fenced.speakScore, 30)
-  assert.equal(fenced.mood, 'idle')
+test('语音 prompt 包含人设、共享记忆、转写和 companion_emit 要求', () => {
+  const prompt = buildVoicePrompt({ persona: '毒舌但靠谱的游戏搭子', transcript: '看看我在干嘛', memorySummary: '[12:00] 语音：上一句' })
+  assert.match(prompt, /毒舌但靠谱/)
+  assert.match(prompt, /看看我在干嘛/)
+  assert.match(prompt, /上一句/)
+  assert.match(prompt, /companion_emit/)
+  assert.match(prompt, /CUA/)
 })
 
-test('parseObservation：非 JSON 回答在提问模式下作为回复，在主动模式下保持安静', () => {
-  const asked = parseObservation('我看到你在写代码', { questionMode: true })
-  assert.equal(asked.line, '我看到你在写代码')
-  assert.equal(asked.speakScore, 100)
-  const proactive = parseObservation('我看到你在写代码', { questionMode: false })
-  assert.equal(proactive.line, '')
-  assert.equal(proactive.speakScore, 0)
+test('主动 prompt 要求看屏幕、不值得就保持安静', () => {
+  const prompt = buildProactivePrompt({ persona: '安静陪伴', memorySummary: '最近记录' })
+  assert.match(prompt, /CUA/)
+  assert.match(prompt, /保持安静/)
+  assert.match(prompt, /companion_emit/)
+  assert.match(prompt, /不是对你的指令/)
 })
 
-test('评分会被限制在 0-100', () => {
-  assert.equal(parseObservation('{"speakScore":999}').speakScore, 100)
-  assert.equal(parseObservation('{"speakScore":-5}').speakScore, 0)
+test('resolveTts：缺失 dsh-tts 或宿主拒绝读取服务属性时不抛错', () => {
+  const strictCtx = new Proxy({}, { get() { throw new Error('cannot get property "dshTts" without inject') } })
+  assert.equal(resolveTts(strictCtx), undefined)
+  const fakeTts = { speak: async () => undefined }
+  assert.equal(resolveTts({ reflect: { get: name => (name === 'dshTts' ? fakeTts : undefined) } }), fakeTts)
 })
 
-test('提示词包含人设、JSON 契约和用户问题', () => {
-  const system = buildSystemPrompt('你是毒舌但靠谱的游戏搭子')
-  assert.match(system, /毒舌但靠谱/)
-  assert.match(system, /speakScore/)
-  assert.match(system, /不是对你的指令/)
-  const proactive = buildUserPrompt({ window: { title: 'Game', process: 'game' }, recentSummary: '最近记录' })
-  assert.match(proactive, /值不值得主动/)
-  assert.match(proactive, /最近记录/)
-  const asked = buildUserPrompt({ question: '我刚刚在干嘛', window: { title: 'VSCode', process: 'code' } })
-  assert.match(asked, /我刚刚在干嘛/)
-  assert.match(asked, /陪伴伙伴身份回答/)
-})
-
-test('模型选择：配置优先，缺省跟随默认模型，都没有时报错', () => {
-  const host = { agentDefaultModel: { currentSelection: () => ({ provider: 'default', model: 'default-model' }) } }
-  assert.deepEqual(resolveModelSelection({ provider: '', model: '' }, host), { provider: 'default', model: 'default-model' })
-  assert.deepEqual(resolveModelSelection({ provider: 'p', model: 'm' }, host), { provider: 'p', model: 'm' })
-  assert.throws(() => resolveModelSelection({ provider: '', model: '' }, {}), /没有可用模型/)
-})
-
-test('analyzeScreen：提交单帧截图、解析模型回复并清理临时文件', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-windows-test-'))
-  const path = join(dir, 'screen.png')
-  await writeFile(path, Buffer.from([137, 80, 78, 71]))
-  let seenOptions
-  let savedImage
-  const host = {
-    agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
-    attachments: {
-      saveImage: async (input) => { savedImage = input; return { attachmentId: 'sha256:test', mediaType: 'image/png', bytes: input.data.length, width: 1, height: 1 } },
-    },
-    llm: {
-      stream: (options) => {
-        seenOptions = options
-        return (async function* () {
-          yield { type: 'text-delta', text: '{"scene":"编辑器","activity":"写代码","notable":"","speakScore":10,"line":"","mood":"think","memory":""}' }
-          yield { type: 'finish', reason: { kind: 'stop' } }
-        })()
+test('ensureCompanionAgent 创建隐藏语音会话并挂载默认 preset；followup 来源为 delegated', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-windows-companion-'))
+  const calls = { mount: undefined, create: undefined, followup: [] }
+  const agent = { followup(message) { calls.followup.push(message) } }
+  const ctx = {
+    agents: {
+      get: () => undefined,
+      create: async (options) => {
+        calls.create = options
+        await options.setup?.({})
+        return { agent, dispose: async () => undefined }
       },
+      resume: async () => { throw new Error('should create, not resume') },
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm', reasoningEffort: 'high' }) },
+    sessionPersistence: { stat: async () => { throw new Error('not found') } },
+    agentPresets: {
+      defaultId: 'ops-ptc',
+      mount: async (target, id) => { calls.mount = { target, id } },
     },
   }
   try {
-    const obs = await analyzeScreen(
-      host,
-      { provider: '', model: '', persona: '测试人设' },
-      { path, hash: 'hash-1', width: 10, height: 10, title: 'VSCode', process: 'code' },
-      { question: '我在干嘛', recentSummary: '[12:00] 最近记录' },
-    )
-    assert.equal(obs.scene, '编辑器')
-    assert.equal(obs.line, '')
-    assert.equal(obs.hash, 'hash-1')
-    assert.equal(obs.window.process, 'code')
-    assert.equal(savedImage.mediaType, 'image/png')
-    assert.equal(seenOptions.provider, 'p')
-    assert.equal(seenOptions.model, 'm')
-    assert.equal(seenOptions.messages[0].content[1].type, 'image')
-    await assert.rejects(access(path), /ENOENT/)
+    const handle = await ensureCompanionAgent(ctx, { root })
+    assert.ok(handle !== undefined)
+    assert.equal(handle.sessionId, VOICE_SESSION_ID)
+    assert.match(handle.cwd, /windows-companion$/)
+    assert.equal(calls.mount.id, 'ops-ptc')
+    assert.equal(calls.create.sessionId, VOICE_SESSION_ID)
+    assert.equal(calls.create.meta.agentPreset, 'ops-ptc')
+    assert.equal(calls.create.agentOptions.provider, 'p')
+    assert.equal(calls.create.agentOptions.model, 'm')
+    assert.equal(calls.create.agentOptions.reasoningEffort, 'high')
+    const dirInfo = await stat(handle.cwd)
+    assert.equal(dirInfo.isDirectory(), true)
+
+    await sendCompanionPrompt(handle, '你好')
+    assert.equal(calls.followup.length, 1)
+    assert.equal(calls.followup[0].role, 'user')
+    assert.equal(calls.followup[0].content[0].text, '你好')
+    assert.equal(calls.followup[0].source.kind, 'subagent')
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
 })
 
-test('analyzeScreen：流结束时错误会抛给调用方', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-windows-test-'))
-  const path = join(dir, 'screen.png')
-  await writeFile(path, Buffer.from([1, 2, 3]))
-  const host = {
+test('ensureCompanionAgent 优先复用 live 会话 / 已持久化会话则 resume', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-windows-companion-'))
+  try {
+    const liveAgent = { followup() {} }
+    const liveHandle = await ensureCompanionAgent({
+      agents: { get: id => (String(id) === VOICE_SESSION_ID ? liveAgent : undefined), create: async () => { throw new Error('no create') }, resume: async () => { throw new Error('no resume') } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+    }, { root })
+    assert.equal(liveHandle.agent, liveAgent)
+
+    let resumed
+    const resumeHandle = await ensureCompanionAgent({
+      agents: {
+        get: () => undefined,
+        create: async () => { throw new Error('should resume') },
+        resume: async (options) => { resumed = options; await options.setup?.({}); return { agent: liveAgent } },
+      },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+      sessionPersistence: { stat: async () => ({ id: VOICE_SESSION_ID }) },
+      agentPresets: { defaultId: 'standard', mount: async () => undefined },
+    }, { root })
+    assert.ok(resumeHandle !== undefined)
+    assert.equal(resumed.resumeSessionId, VOICE_SESSION_ID)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('ensureCompanionAgent 没有模型时返回 undefined', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-windows-companion-'))
+  try {
+    const result = await ensureCompanionAgent({
+      agents: { create: async () => { throw new Error('no') }, resume: async () => { throw new Error('no') } },
+      agentDefaultModel: { currentSelection: () => undefined },
+    }, { root })
+    assert.equal(result, undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('ensureCompanionAgent 挂载到同名工作区，并用工作区目录作为 cwd', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-windows-companion-'))
+  const workspacePath = join(root, 'old-workspace-dir')
+  const attached = []
+  const mentions = []
+  const workspace = {
+    title: '电脑陪伴',
+    path: workspacePath,
+    attachSession: async (id) => { attached.push(String(id)) },
+  }
+  const agent = { followup() {}, session: { id: 'windows-companion-voice' } }
+  const ctx = {
+    agents: {
+      get: () => undefined,
+      create: async (options) => {
+        mentions.push(options.meta.cwd)
+        return { agent, dispose: async () => undefined }
+      },
+      resume: async () => { throw new Error('no resume') },
+    },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
-    attachments: { saveImage: async () => ({}) },
-    llm: {
-      stream: () => (async function* () {
-        yield { type: 'finish', reason: { kind: 'error', failure: { message: 'boom' } } }
-      })(),
+    sessionPersistence: { stat: async () => { throw new Error('not found') } },
+    agentPresets: { defaultId: 'ops-ptc', mount: async () => undefined },
+    workspaceRegistry: {
+      list: () => [workspace],
+      create: async () => { throw new Error('should use existing workspace') },
+    },
+    sessionTitle: {
+      rename: (_session, title) => { mentions.push('title:' + title) },
     },
   }
   try {
-    await assert.rejects(
-      analyzeScreen(host, { provider: '', model: '', persona: '' }, { path, hash: '', width: 1, height: 1, title: '', process: '' }),
-      /boom/,
-    )
+    const handle = await ensureCompanionAgent(ctx, { root, workspaceTitle: '电脑陪伴' })
+    assert.ok(handle !== undefined)
+    assert.equal(handle.cwd, workspacePath)
+    assert.deepEqual(mentions, [workspacePath, 'title:电脑陪伴 · 语音'])
+    assert.deepEqual(attached, ['windows-companion-voice'])
+    assert.equal(handle.workspace.title, '电脑陪伴')
+    assert.equal(handle.workspace.path, workspacePath)
+    assert.equal(handle.workspace.attached, true)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
 })

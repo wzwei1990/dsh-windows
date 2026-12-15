@@ -1,106 +1,70 @@
 /**
- * 陪伴大脑：单帧屏幕 → 多模态模型 → 结构化观察/台词。
+ * 陪伴编排层：管理隐藏的语音/主动陪伴 DSH 会话。
  *
- * 不创建隐藏会话、不调用 mnemon；事件记忆由 memory.ts 落在本地 JSONL。
- * 模型走 DSH 的 llm 服务（provider/model 可由配置覆盖，缺省跟随 DSH 默认模型）。
+ * - 文字聊天：留在用户当前 DSH 会话，插件不复制、不改写该会话存储；
+ * - 语音/主动陪伴：使用独立的持久会话 `windows-companion-voice`，由 DSH session store 保存，
+ *   插件只负责创建/恢复会话、注入 prompt，并让它在需要时用 CUA 看屏幕/操作、用 companion_emit 说话。
+ * - 两个模式共享 companionRoot/companion-events.jsonl 的轻量事件记忆，不复制完整对话记录。
  */
-import type { ScreenContext } from './screen.js';
-export interface CompanionModelConfig {
-    provider: string;
-    model: string;
-    persona: string;
+import type { Context } from '@deepseek-ai/cordis';
+export declare const VOICE_SESSION_ID = "windows-companion-voice";
+export interface CompanionAgentLike {
+    followup(message: unknown): Promise<unknown> | void;
+    whenIdle?(): Promise<unknown>;
+    session?: unknown;
 }
-export interface CompanionObservation {
-    at: number;
-    hash: string;
-    window: {
+export interface CompanionHandle {
+    agent: CompanionAgentLike;
+    sessionId: string;
+    cwd: string;
+    dispose?: () => Promise<void>;
+    workspace?: {
         title: string;
-        process: string;
-    };
-    scene: string;
-    activity: string;
-    notable: string;
-    speakScore: number;
-    line: string;
-    mood: string;
-    memory: string;
-}
-interface StreamChunkLike {
-    type?: string;
-    text?: string;
-    block?: {
-        type?: string;
-        text?: string;
-    };
-    reason?: {
-        kind?: string;
-        failure?: {
-            message?: string;
-            code?: string;
-        };
+        path: string;
+        attached: boolean;
     };
 }
-interface AttachmentServiceLike {
-    saveImage?(input: {
-        data: Uint8Array;
-        mediaType: string;
-        name?: string;
-    }): Promise<unknown>;
+export interface CompanionSessionOptions {
+    root: string;
+    provider?: string;
+    model?: string;
+    preset?: string;
+    workspaceTitle?: string;
+    log?: (message: string) => void;
 }
-interface DefaultModelLike {
-    currentSelection?(): {
-        provider?: string;
-        model?: string;
-        reasoningEffort?: string;
-    } | undefined;
-}
-interface LlmServiceLike {
-    stream?(options: unknown): AsyncIterable<StreamChunkLike>;
-}
-export interface CompanionHostLike {
-    attachments?: AttachmentServiceLike;
-    agentDefaultModel?: DefaultModelLike;
-    llm?: LlmServiceLike;
-}
-interface TtsServiceLike {
+export interface TtsServiceLike {
     speak?(text: string, options?: {
         source?: string;
         rate?: number;
         volume?: number;
     }): Promise<unknown>;
+    transcribe?(path: string, options?: {
+        language?: string;
+    }): Promise<{
+        text?: string;
+        elapsedMs?: number;
+        provider?: string;
+    }>;
+    clear?(): unknown;
 }
-export declare function buildSystemPrompt(persona: string): string;
-export declare function buildUserPrompt(options: {
-    question?: string;
-    window: {
-        title: string;
-        process: string;
-    };
-    recentSummary?: string;
-    now?: Date;
+export declare function companionWorkspace(root: string): string;
+export declare function buildVoicePrompt(input: {
+    persona: string;
+    transcript: string;
+    memorySummary?: string;
 }): string;
-export declare function parseObservation(raw: string, options?: {
-    questionMode?: boolean;
-    hash?: string;
-    window?: {
-        title: string;
-        process: string;
-    };
-    at?: number;
-}): CompanionObservation;
-export declare function resolveModelSelection(config: Pick<CompanionModelConfig, 'provider' | 'model'>, host: Pick<CompanionHostLike, 'agentDefaultModel'>): {
-    provider: string;
-    model: string;
-};
-export declare function analyzeScreen(host: CompanionHostLike, config: CompanionModelConfig, screen: ScreenContext, options?: {
-    question?: string;
-    recentSummary?: string;
-    signal?: AbortSignal;
-    now?: Date;
-}): Promise<CompanionObservation>;
+export declare function buildProactivePrompt(input: {
+    persona: string;
+    memorySummary?: string;
+}): string;
+/** 创建/恢复隐藏的语音陪伴会话（持久 session id = windows-companion-voice）。 */
+export declare function ensureCompanionAgent(ctx: Context, opts: CompanionSessionOptions): Promise<CompanionHandle | undefined>;
+/** 给隐藏语音陪伴会话追加一条输入（不进入当前文字会话）。 */
+export declare function sendCompanionPrompt(handle: CompanionHandle, prompt: string): Promise<void>;
 export declare function resolveTts(host: unknown): TtsServiceLike | undefined;
 export declare function speakText(host: unknown, text: string): Promise<{
     ok: boolean;
     message: string;
 }>;
-export {};
+export declare function transcribeAudio(host: unknown, path: string): Promise<string>;
+export declare function clearTts(host: unknown): void;

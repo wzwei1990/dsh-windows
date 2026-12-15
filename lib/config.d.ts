@@ -33,10 +33,14 @@ export interface Config {
     persona: string;
     /** 是否允许朗读回复（dsh-tts）。 */
     voiceEnabled: boolean;
+    /** 语音对话监听（麦克风 VAD，默认关闭；开启后说话会进入语音陪伴会话）。 */
+    voiceListen: boolean;
+    /** 麦克风设备名（留空自动选）。 */
+    voiceDevice: string;
     /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
     companionRoot: string;
-    /** 截图缩放到的最长边像素（越大越清晰、越费 token）。 */
-    screenMaxEdge: number;
+    /** 语音陪伴会话挂载到哪个 DSH 工作区（按标题查找；不存在时在该目录创建）。 */
+    companionWorkspace: string;
 }
 export declare const DEFAULT_CONFIG: Config;
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
@@ -53,8 +57,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    voiceListen: z<boolean, boolean, "volatile-defined">;
+    voiceDevice: z<string, string, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
-    screenMaxEdge: z<number, number, "volatile-defined">;
+    companionWorkspace: z<string, string, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     enabled: z<boolean, boolean, "volatile-defined">;
     proactiveEnabled: z<boolean, boolean, "volatile-defined">;
@@ -69,6 +75,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    voiceListen: z<boolean, boolean, "volatile-defined">;
+    voiceDevice: z<string, string, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
-    screenMaxEdge: z<number, number, "volatile-defined">;
+    companionWorkspace: z<string, string, "volatile-defined">;
 }>>, "plain">;
+/** 合并宿主传入的配置（兼容 volatile 引用、旧配置缺字段和 YAML 字符串值）。 */
+export declare function resolveConfig(input: unknown): Config;

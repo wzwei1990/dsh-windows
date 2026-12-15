@@ -83,11 +83,6 @@
             label: '陪伴人设（性格、说话风格和边界）',
             kind: 'text',
           },
-          {
-            key: 'screenMaxEdge',
-            label: '截图最长边像素（默认 1280，范围 640~1920）',
-            kind: 'number',
-          },
           { section: '语音与记忆' },
           {
             key: 'voiceEnabled',
@@ -95,9 +90,26 @@
             kind: 'boolean',
           },
           {
+            key: 'voiceListen',
+            label: '语音对话监听（麦克风 VAD + ASR，默认关闭）',
+            kind: 'boolean',
+            hint: '开启后说话会唤醒隐藏的语音陪伴会话（windows-companion-voice），回复走 companion_emit → dsh-tts 朗读 + pet-whale 表情。',
+          },
+          {
+            key: 'voiceDevice',
+            label: '麦克风设备名（留空自动选）',
+            kind: 'text',
+          },
+          {
             key: 'companionRoot',
             label: '陪伴事件记忆目录（留空 = ~/.dsh/dsh-windows）',
             kind: 'text',
+          },
+          {
+            key: 'companionWorkspace',
+            label: '语音陪伴会话挂载到哪个工作区（按标题查找；默认「电脑陪伴」）',
+            kind: 'text',
+            placeholder: '电脑陪伴',
           },
           { section: '隐私' },
           {
@@ -284,7 +296,7 @@
             return react.createElement('div', { style: style.wrap },
               react.createElement('p', { style: style.hint }, '当前宿主没有暴露 settings Remote 域，无法在本页读写配置。可以手动在 profile 的 cordis.patch.yml 追加：'),
               react.createElement('pre', { style: style.hint },
-                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 20\n    minSpeakScore: 70\n    minSpeakIntervalSeconds: 60\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\'\n    voiceEnabled: true'))
+                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 20\n    minSpeakIntervalSeconds: 60\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\'\n    voiceEnabled: true\n    voiceListen: false'))
           }
 
           if (state.phase === 'missing') {

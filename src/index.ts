@@ -1,9 +1,17 @@
 /**
- * dsh-windows：桌面 AI 陪伴插件（Obeebee 类体验的 MVP 版）。
+ * dsh-windows：桌面 AI 陪伴编排层。
  *
- * 定位：常驻感知 + 主动发言 + 语音输出 + 记忆；真正的键鼠操作交给 DSH 内置 CUA。
- * 默认主动发言关闭：不问就保持静止，不后台截图、不调用模型、不朗读；
- * 用户/主 Agent 调 companion_look 时才看一帧并回应。
+ * 不重复建设：
+ * - 看屏幕 / 操作应用 → DSH 内置 CUA（隐藏 companion 会话内调用）
+ * - 角色形象与表情 → pet-whale（通过 pet_react 工具）
+ * - 语音合成 / 识别 → dsh-tts（dshTts 服务）
+ *
+ * 会话存储分两种：
+ * 1. 当前会话文字聊天：留在用户当前 DSH 会话，插件不截走也不复制；
+ * 2. 语音/主动陪伴：独立持久会话 windows-companion-voice（DSH session store 保存），
+ *    插件只负责触发；两种模式共享 companion-events.jsonl 轻量事件记忆。
+ *
+ * 主动发言与语音监听默认关闭；关闭时保持静止。
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -11,18 +19,23 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { tmpdir } from 'node:os'
 import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Config, DEFAULT_CONFIG, type Config as ConfigShape } from './config.js'
-import { captureScreenContext, type ScreenContext } from './screen.js'
+import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
+import { LiveConfig } from './liveconfig.js'
+import { startMicVad } from './mic.js'
+import { activeProcessName } from './wininfo.js'
 import {
-  analyzeScreen,
-  resolveModelSelection,
+  buildProactivePrompt,
+  buildVoicePrompt,
+  clearTts,
+  ensureCompanionAgent,
   resolveTts,
+  sendCompanionPrompt,
   speakText,
-  type CompanionHostLike,
-  type CompanionModelConfig,
-  type CompanionObservation,
+  transcribeAudio,
+  VOICE_SESSION_ID,
+  type CompanionHandle,
 } from './companion.js'
-import { decideProactive, processAllowed, quietNow } from './decision.js'
+import { canTriggerProactive, processAllowed } from './decision.js'
 import { MemoryStore, type MemoryEntry } from './memory.js'
 
 export { Config }
@@ -39,177 +52,271 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-function resolveConfig(input: ConfigShape): ConfigShape {
-  const merged: Record<string, unknown> = { ...DEFAULT_CONFIG }
-  const source = input as unknown as Record<string, unknown>
-  for (const key of Object.keys(DEFAULT_CONFIG)) {
-    const raw = source[key]
-    const ref = raw as { get?: () => unknown } | undefined
-    const value = typeof ref?.get === 'function' ? ref.get() : raw
-    if (value !== undefined && value !== null) merged[key] = value
-  }
-  return merged as unknown as ConfigShape
+const EMOTION_MAP: Record<string, string> = {
+  happy: 'celebrate',
+  excited: 'celebrate',
+  celebrate: 'celebrate',
+  think: 'think',
+  worried: 'think',
+  concerned: 'error',
+  sad: 'error',
+  angry: 'error',
+  surprised: 'think',
+  shy: 'shy',
+  idle: 'idle',
+  working: 'working',
+  wait: 'wait',
+  sleep: 'sleep',
+  wake: 'wake',
+}
+
+function petEmotion(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  return EMOTION_MAP[raw.trim().toLowerCase()] ?? 'idle'
 }
 
 export const name = 'dsh-windows'
-export const inject = ['tools', 'llm', 'agentDefaultModel', 'attachments']
+export const inject = ['tools', 'agents', 'agentDefaultModel', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'sessionTitle']
 
 export function apply(ctx: Context, inputConfig?: ConfigShape): void {
-  const cfg = resolveConfig((inputConfig ?? {}) as ConfigShape)
-  const root = cfg.companionRoot.trim() !== ''
-    ? cfg.companionRoot.trim()
+  const initial = resolveConfig(inputConfig ?? {})
+  const liveConfig = new LiveConfig(initial)
+  const current = (): ConfigShape => liveConfig.get()
+  const root = initial.companionRoot.trim() !== ''
+    ? initial.companionRoot.trim()
     : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
   const memory = new MemoryStore(root)
   void memory.load()
 
   let disposed = false
   let runtimeProactive: boolean | undefined
-  let checking = false
-  let abortController: AbortController | undefined
-  let lastCheckAt = 0
+  let runtimeVoiceListen: boolean | undefined
+  let proactiveChecking = false
+  let voiceHandle: CompanionHandle | undefined
+  let voiceHandleStarting: Promise<CompanionHandle | undefined> | undefined
+  let voiceListener: { stop: () => void } | undefined
+  let voiceListenerDevice = ''
+  let voiceChain: Promise<void> = Promise.resolve()
+  let lastProactiveAt = 0
   let lastSpokeAt = 0
-  let speakTimes: number[] = []
-  let lastHash = ''
   let lastError = ''
-  let lastObservation: CompanionObservation | undefined
+  let lastVoiceTranscript = ''
+  let lastVoiceAt = 0
+  let proactiveAttempts: number[] = []
+  let spokeTimes: number[] = []
   const disposers: Array<() => void> = []
 
-  const host = ctx as unknown as CompanionHostLike
-  const effectiveProactive = (): boolean => cfg.enabled && (runtimeProactive ?? cfg.proactiveEnabled)
-  const modelConfig = (): CompanionModelConfig => ({
-    provider: cfg.companionProvider,
-    model: cfg.companionModel,
-    persona: cfg.persona,
-  })
-  const nextShotPath = (): string => join(tmpdir(), 'dsh-windows', 'companion-' + Date.now() + '.png')
+  const effectiveProactive = (): boolean => {
+    const cfg = current()
+    return cfg.enabled && (runtimeProactive ?? cfg.proactiveEnabled)
+  }
+  const effectiveVoiceListen = (): boolean => {
+    const cfg = current()
+    return cfg.enabled && (runtimeVoiceListen ?? cfg.voiceListen)
+  }
+  const logError = (message: string): void => { lastError = message }
 
-  const record = (obs: CompanionObservation, kind: MemoryEntry['kind'], spoke: boolean): void => {
-    const entry: MemoryEntry = {
-      at: obs.at,
-      kind,
-      process: obs.window.process,
-      title: obs.window.title,
-      scene: obs.scene,
-      activity: obs.activity,
-      notable: obs.notable,
-      line: obs.line,
-      mood: obs.mood,
-      memory: obs.memory,
-      spoke,
+  const ensureVoiceAgent = async (): Promise<CompanionHandle | undefined> => {
+    if (voiceHandle !== undefined) return voiceHandle
+    if (voiceHandleStarting !== undefined) return voiceHandleStarting
+    const cfg = current()
+    voiceHandleStarting = ensureCompanionAgent(ctx, {
+      root,
+      provider: cfg.companionProvider,
+      model: cfg.companionModel,
+      workspaceTitle: cfg.companionWorkspace,
+      log: message => logError(message),
+    }).then(handle => {
+      if (handle !== undefined) voiceHandle = handle
+      return handle
+    }).catch((error: unknown) => {
+      logError('创建语音陪伴会话失败：' + (error instanceof Error ? error.message : String(error)))
+      return undefined
+    }).finally(() => { voiceHandleStarting = undefined })
+    return voiceHandleStarting
+  }
+
+  const callPetReact = async (emotion: string | undefined, text: string): Promise<void> => {
+    if (emotion === undefined) return
+    const tools = (ctx as unknown as {
+      tools?: { execute?(input: unknown): Promise<unknown> }
+    }).tools
+    if (tools?.execute === undefined) return
+    try {
+      await tools.execute({
+        calls: [{
+          type: 'tool-call',
+          id: 'companion-react-' + Date.now().toString(36),
+          name: 'pet_react',
+          arguments: JSON.stringify({ emotion, ...(text.trim() === '' ? {} : { text: text.slice(0, 80) }) }),
+        }],
+        signal: new AbortController().signal,
+      })
+    } catch {
+      // pet-whale 未安装或执行失败不影响朗读
     }
-    void memory.append(entry)
   }
 
-  const lookNow = async (question?: string, signal?: AbortSignal): Promise<CompanionObservation> => {
-    const screen = await captureScreenContext(nextShotPath(), cfg.screenMaxEdge)
-    const obs = await analyzeScreen(host, modelConfig(), screen, {
-      ...(question === undefined || question.trim() === '' ? {} : { question }),
-      recentSummary: memory.summary(6),
-      ...(signal === undefined ? {} : { signal }),
+  const emit = async (input: { text: string; emotion?: string }): Promise<{ text: string; emotion?: string; spoke: boolean; message: string }> => {
+    const cfg = current()
+    const text = input.text.trim()
+    const emotion = petEmotion(input.emotion)
+    let spoke = false
+    let message = '未朗读（语音已关闭）'
+    if (cfg.voiceEnabled && text !== '') {
+      const result = await speakText(ctx, text)
+      spoke = result.ok
+      message = result.message
+      if (spoke) {
+        lastSpokeAt = Date.now()
+        spokeTimes.push(lastSpokeAt)
+      }
+    }
+    if (emotion !== undefined) await callPetReact(emotion, text)
+    if (text !== '') {
+      const entry: MemoryEntry = {
+        at: Date.now(),
+        kind: 'emit',
+        line: text,
+        ...(emotion === undefined ? {} : { mood: emotion }),
+        spoke,
+      }
+      await memory.append(entry)
+    }
+    return { text, ...(emotion === undefined ? {} : { emotion }), spoke, message }
+  }
+
+  const handleVoiceSegment = (path: string, ms: number): void => {
+    voiceChain = voiceChain.then(async () => {
+      try {
+        const cfg = current()
+        if (!cfg.enabled || !effectiveVoiceListen()) return
+        const transcript = await transcribeAudio(ctx, path)
+        if (transcript === '') return
+        lastVoiceTranscript = transcript
+        lastVoiceAt = Date.now()
+        const voiceEntry: MemoryEntry = {
+          at: lastVoiceAt,
+          kind: 'voice',
+          activity: '语音：' + transcript.slice(0, 400),
+          transcript: transcript.slice(0, 800),
+          line: '',
+        }
+        void memory.append(voiceEntry)
+        const handle = await ensureVoiceAgent()
+        if (handle === undefined) return
+        await sendCompanionPrompt(handle, buildVoicePrompt({
+          persona: cfg.persona,
+          transcript,
+          memorySummary: memory.summary(8),
+        }))
+        lastError = ''
+      } catch (error) {
+        if (!disposed) logError('语音处理失败：' + (error instanceof Error ? error.message : String(error)))
+      } finally {
+        await unlink(path).catch(() => undefined)
+      }
+    }).catch(() => undefined)
+  }
+
+  const startVoiceListener = (device: string): void => {
+    if (voiceListener !== undefined) return
+    voiceListener = startMicVad({
+      ...(device.trim() === '' ? {} : { device: device.trim() }),
+      onSpeechStart: () => { clearTts(ctx) },
+      onSegment: (path, ms) => handleVoiceSegment(path, ms),
+      log: message => logError(message),
     })
-    lastObservation = obs
-    lastHash = screen.hash
-    lastError = ''
-    record(obs, 'look', false)
-    return obs
+    voiceListenerDevice = device.trim()
   }
 
-  const tick = async (): Promise<void> => {
-    if (disposed || checking) return
+  const stopVoiceListener = (): void => {
+    if (voiceListener === undefined) return
+    try { voiceListener.stop() } catch { /* 忽略停止异常 */ }
+    voiceListener = undefined
+    voiceListenerDevice = ''
+  }
+
+  const reconcileVoiceListener = (): void => {
+    if (disposed) return
+    const cfg = current()
+    const want = effectiveVoiceListen()
+    if (!want) {
+      stopVoiceListener()
+      return
+    }
+    const device = cfg.voiceDevice
+    if (voiceListener !== undefined && voiceListenerDevice !== device.trim()) stopVoiceListener()
+    if (voiceListener === undefined) startVoiceListener(device)
+  }
+
+  const tickProactive = async (): Promise<void> => {
+    if (disposed || proactiveChecking) return
+    const cfg = current()
     if (!cfg.enabled || !effectiveProactive()) return
     const now = Date.now()
-    const interval = clamp(cfg.proactiveIntervalSeconds, 5, 300) * 1000
-    if (lastCheckAt !== 0 && now - lastCheckAt < interval) return
-    lastCheckAt = now
-    if (quietNow(cfg.quietHours, new Date(now))) return
-    if (lastSpokeAt > 0 && now - lastSpokeAt < clamp(cfg.minSpeakIntervalSeconds, 10, 3600) * 1000) return
-    const hourAgo = now - 60 * 60 * 1000
-    speakTimes = speakTimes.filter(at => at > hourAgo)
-    if (speakTimes.length >= Math.max(1, Math.floor(cfg.maxSpeaksPerHour))) return
-
-    checking = true
-    abortController = new AbortController()
-    let shotPath: string | undefined
+    const gate = canTriggerProactive(
+      { lastSpokeAt, lastAttemptAt: lastProactiveAt, speakTimes: spokeTimes, attempts: proactiveAttempts },
+      {
+        proactiveEnabled: true,
+        minSpeakIntervalSeconds: Math.max(clamp(cfg.proactiveIntervalSeconds, 5, 300), clamp(cfg.minSpeakIntervalSeconds, 10, 3600)),
+        maxSpeaksPerHour: cfg.maxSpeaksPerHour,
+        quietHours: cfg.quietHours,
+        allowProcesses: cfg.allowProcesses,
+        blockedProcesses: cfg.blockedProcesses,
+      },
+      now,
+      '',
+    )
+    if (!gate.allowed) return
+    lastProactiveAt = now
+    proactiveChecking = true
     try {
-      const screen: ScreenContext = await captureScreenContext(nextShotPath(), cfg.screenMaxEdge)
-      shotPath = screen.path
-      if (!processAllowed(screen.process, cfg.allowProcesses, cfg.blockedProcesses)) return
-      if (screen.hash === lastHash) return
-      const obs = await analyzeScreen(host, modelConfig(), screen, {
-        recentSummary: memory.summary(6),
-        signal: abortController.signal,
-      })
-      shotPath = undefined
-      lastObservation = obs
-      lastHash = screen.hash
+      const processName = await activeProcessName()
+      if (!processAllowed(processName, cfg.allowProcesses, cfg.blockedProcesses)) return
+      proactiveAttempts = proactiveAttempts.filter(at => now - at < 60 * 60 * 1000)
+      proactiveAttempts.push(now)
+      const handle = await ensureVoiceAgent()
+      if (handle === undefined) return
+      await sendCompanionPrompt(handle, buildProactivePrompt({
+        persona: cfg.persona,
+        memorySummary: memory.summary(8),
+      }))
       lastError = ''
-      const decision = decideProactive(
-        obs,
-        { lastSpokeAt, speakTimes },
-        {
-          proactiveEnabled: effectiveProactive(),
-          minSpeakScore: cfg.minSpeakScore,
-          minSpeakIntervalSeconds: cfg.minSpeakIntervalSeconds,
-          maxSpeaksPerHour: cfg.maxSpeaksPerHour,
-          quietHours: cfg.quietHours,
-          allowProcesses: cfg.allowProcesses,
-          blockedProcesses: cfg.blockedProcesses,
-        },
-        Date.now(),
-      )
-      let spoke = false
-      if (decision.speak && cfg.voiceEnabled) {
-        const result = await speakText(ctx, obs.line)
-        if (result.ok) {
-          spoke = true
-          lastSpokeAt = Date.now()
-          speakTimes.push(lastSpokeAt)
-        } else {
-          lastError = result.message
-        }
-      }
-      record(obs, 'proactive', spoke)
     } catch (error) {
-      if (!disposed) lastError = error instanceof Error ? error.message : String(error)
+      if (!disposed) logError('主动陪伴触发失败：' + (error instanceof Error ? error.message : String(error)))
     } finally {
-      if (shotPath !== undefined) await unlink(shotPath).catch(() => undefined)
-      checking = false
-      abortController = undefined
+      proactiveChecking = false
     }
   }
 
   const status = () => {
-    let model: { provider: string; model: string } | null = null
-    try {
-      model = resolveModelSelection({ provider: cfg.companionProvider, model: cfg.companionModel }, host)
-    } catch {
-      model = null
-    }
+    const cfg = current()
+    const tts = resolveTts(ctx)
     return {
       enabled: cfg.enabled,
       proactiveEnabled: cfg.proactiveEnabled,
       proactiveOverride: runtimeProactive ?? null,
       proactiveEffective: effectiveProactive(),
       voiceEnabled: cfg.voiceEnabled,
-      ttsAvailable: resolveTts(ctx) !== undefined,
-      model,
-      lastCheckAt: lastCheckAt === 0 ? null : lastCheckAt,
-      lastSpokeAt: lastSpokeAt === 0 ? null : lastSpokeAt,
-      lastError: lastError === '' ? null : lastError,
+      voiceListen: cfg.voiceListen,
+      voiceListenOverride: runtimeVoiceListen ?? null,
+      voiceListenEffective: effectiveVoiceListen(),
+      voiceListening: voiceListener !== undefined,
+      ttsAvailable: tts !== undefined,
+      asrAvailable: tts?.transcribe !== undefined,
       memoryEntries: memory.entries.length,
-      lastObservation: lastObservation === undefined
-        ? null
-        : {
-            at: lastObservation.at,
-            hash: lastObservation.hash,
-            window: lastObservation.window,
-            scene: lastObservation.scene,
-            activity: lastObservation.activity,
-            notable: lastObservation.notable,
-            speakScore: lastObservation.speakScore,
-            line: lastObservation.line,
-            mood: lastObservation.mood,
-          },
+      voiceSession: {
+        id: VOICE_SESSION_ID,
+        active: voiceHandle !== undefined,
+        cwd: voiceHandle?.cwd ?? null,
+        workspace: voiceHandle?.workspace ?? null,
+      },
+      lastProactiveAt: lastProactiveAt === 0 ? null : lastProactiveAt,
+      lastSpokeAt: lastSpokeAt === 0 ? null : lastSpokeAt,
+      lastVoiceAt: lastVoiceAt === 0 ? null : lastVoiceAt,
+      lastVoiceTranscript: lastVoiceTranscript === '' ? null : lastVoiceTranscript,
+      lastError: lastError === '' ? null : lastError,
     }
   }
 
@@ -219,58 +326,66 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }
 
   register(defineTool({
-    name: 'companion_look',
-    description: '让桌面陪伴伙伴看一眼当前屏幕并回应。用户问“看看我在干嘛/陪我聊会儿/评价一下刚才的操作/你看到了什么”时调用。只截当前一帧，不后台观察；主动发言关闭时插件保持静止，只有调用它才会看和说。',
+    name: 'companion_emit',
+    description: '陪伴搭档说话：把一句台词交给 dsh-tts 朗读，并按 emotion 触发 pet-whale 表情/动作；同时记录到共享陪伴记忆。语音陪伴会话回复时必须调用它；当前文字会话里用户要求出声/表情时也可调用。',
     parameters: {
-      question: { type: 'string', description: '用户的问题或想聊的话题（可选；不传则让伙伴自行决定要不要说点什么）' },
-      speak: { type: 'boolean', description: '是否让 dsh-tts 朗读回复（默认 false；需要用户希望听到声音时传 true）' },
+      text: { type: 'string', required: true, description: '要说出口的台词（简短、口语化）' },
+      emotion: { type: 'string', description: '情绪（可选）：happy/excited/think/shy/concerned/sad/angry/surprised/idle' },
     },
     output: textOutput(),
     isConcurrencySafe: () => false,
     execute: async (args) => {
-      const input = args as { question?: string; speak?: boolean }
-      if (!cfg.enabled) return '桌面陪伴插件当前在设置里被关闭（enabled=false），请先在设置中启用。'
-      try {
-        const obs = await lookNow(input.question)
-        const lines: string[] = []
-        if (obs.scene !== '') lines.push('画面：' + obs.scene)
-        if (obs.activity !== '') lines.push('在做什么：' + obs.activity)
-        if (obs.notable !== '') lines.push('值得注意：' + obs.notable)
-        lines.push('回复：' + (obs.line === '' ? '（这次没有想说的）' : obs.line))
-        lines.push('情绪：' + obs.mood)
-        if (input.speak === true) {
-          if (!cfg.voiceEnabled) lines.push('语音：设置里已关闭朗读（voiceEnabled=false）')
-          else if (obs.line !== '') lines.push('语音：' + (await speakText(ctx, obs.line)).message)
-        }
-        return lines.join('\n')
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        lastError = message
-        return '观望失败：' + message
-      }
+      const input = args as { text: string; emotion?: string }
+      const cfg = current()
+      if (!cfg.enabled) return '桌面陪伴插件当前在设置里被关闭（enabled=false）。'
+      const result = await emit(input)
+      return `${result.message}\n台词：${result.text}${result.emotion === undefined ? '' : `\n情绪：${result.emotion}`}`
     },
   }))
 
   register(defineTool({
-    name: 'companion_say',
-    description: '让陪伴伙伴通过 dsh-tts 朗读一句话（会触发桌宠说话动作）。用于用户要求“用声音说/念给我听”。',
+    name: 'companion_recent',
+    description: '读取共享陪伴记忆（文字会话和语音会话共享的近期事件摘要，不含完整聊天记录截图），用于回答“刚才语音聊了什么/之前发生过什么”。',
     parameters: {
-      text: { type: 'string', required: true, description: '要朗读的文本' },
+      limit: { type: 'number', description: '最多返回几条（默认 8，范围 1~30）' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async (args) => {
+      const input = args as { limit?: number }
+      const limit = Math.max(1, Math.min(30, Math.floor(Number(input.limit) || 8)))
+      return memory.summary(limit)
+    },
+  }))
+
+  register(defineTool({
+    name: 'companion_voice',
+    description: '控制语音对话监听（麦克风 VAD → dsh-tts ASR → 隐藏语音陪伴会话）。action=start 开始监听，stop 停止，status 查看状态。持久开关在设置页的 voiceListen。',
+    parameters: {
+      action: { type: 'string', required: true, description: 'start / stop / status' },
     },
     output: textOutput(),
     isConcurrencySafe: () => false,
     execute: async (args) => {
-      const input = args as { text: string }
-      if (!cfg.enabled) return '桌面陪伴插件当前在设置里被关闭（enabled=false），请先在设置中启用。'
-      if (!cfg.voiceEnabled) return '设置里已关闭朗读（voiceEnabled=false）。'
-      const result = await speakText(ctx, input.text)
-      return result.message + '\n文本：' + input.text
+      const input = args as { action: string }
+      const action = String(input.action ?? '').trim().toLowerCase()
+      if (action === 'start') runtimeVoiceListen = true
+      else if (action === 'stop') runtimeVoiceListen = false
+      else if (action !== 'status') return 'action 必须是 start / stop / status'
+      reconcileVoiceListener()
+      return JSON.stringify({
+        voiceListenEffective: effectiveVoiceListen(),
+        voiceListening: voiceListener !== undefined,
+        voiceListen: current().voiceListen,
+        voiceListenOverride: runtimeVoiceListen ?? null,
+        lastError: lastError === '' ? null : lastError,
+      }, null, 2)
     },
   }))
 
   register(defineTool({
     name: 'companion_status',
-    description: '查看桌面陪伴状态：主动发言是否开启、上次观察/发言、模型和语音是否可用、最近错误。',
+    description: '查看桌面陪伴状态：主动发言是否开启、语音监听、隐藏语音会话、dsh-tts/ASR 是否可用、最近语音/发言与错误。',
     parameters: {},
     output: textOutput(),
     isConcurrencySafe: () => true,
@@ -279,7 +394,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
 
   register(defineTool({
     name: 'companion_set_proactive',
-    description: '本次运行临时开关主动发言（默认关闭）。开启后会在后台按间隔观察屏幕并在值得时主动说话；关闭后保持静止。持久化请到插件设置页修改“主动发言”并保存。',
+    description: '本次运行临时开关主动发言（默认关闭）。开启后会在后台按间隔唤醒隐藏陪伴会话去用 CUA 看屏幕，值得才开口；关闭后保持静止。持久化请到设置页改“主动发言”并保存。',
     parameters: {
       enabled: { type: 'boolean', required: true, description: 'true=开启主动发言，false=关闭（默认关闭）' },
     },
@@ -287,19 +402,22 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     isConcurrencySafe: () => false,
     execute: async (args) => {
       const input = args as { enabled: boolean }
+      const cfg = current()
       runtimeProactive = input.enabled === true
-      if (!runtimeProactive) abortController?.abort()
-      const lines = [
+      return [
         '主动发言临时开关：' + (runtimeProactive ? '开' : '关'),
         '当前生效：' + (effectiveProactive() ? '开' : '关') + (cfg.enabled ? '' : '（插件总开关 enabled=false）'),
         '持久化请到设置页改“主动发言”后保存。',
-      ]
-      return lines.join('\n')
+      ].join('\n')
     },
   }))
 
-  // 每秒只做一次轻量检查；主动发言关闭时立即返回，不碰屏幕、不调模型、不出声。
-  const housekeeping = setInterval(() => { void tick() }, 1000)
+  // 每秒做一次轻量协调：语音监听按配置启停；主动发言关闭时只读配置后立即返回。
+  const housekeeping = setInterval(() => {
+    if (disposed) return
+    reconcileVoiceListener()
+    void tickProactive()
+  }, 1000)
   const timer = housekeeping as unknown as { unref?: () => void }
   if (typeof timer.unref === 'function') timer.unref()
 
@@ -307,7 +425,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     if (disposed) return
     disposed = true
     clearInterval(housekeeping)
-    abortController?.abort()
+    stopVoiceListener()
+    if (voiceHandle?.dispose !== undefined) void voiceHandle.dispose().catch(() => undefined)
+    voiceHandle = undefined
     for (const dispose of disposers.splice(0)) {
       try { dispose() } catch { /* 忽略卸载异常 */ }
     }

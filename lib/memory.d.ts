@@ -1,7 +1,7 @@
 /** 陪伴事件记忆：本地 JSONL 滚动记录，不保存截图，只保存观察摘要和说过的话。 */
 export interface MemoryEntry {
     at: number;
-    kind: 'look' | 'proactive';
+    kind: 'voice' | 'emit' | 'proactive' | 'text';
     process?: string;
     title?: string;
     scene?: string;
@@ -10,6 +10,7 @@ export interface MemoryEntry {
     line?: string;
     mood?: string;
     memory?: string;
+    transcript?: string;
     spoke?: boolean;
 }
 export declare class MemoryStore {
