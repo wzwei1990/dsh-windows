@@ -1,7 +1,7 @@
 {
   "name": "dsh-windows",
-  "version": "0.1.10",
-  "description": "Windows desktop control for DeepSeek Harness: read-only window list and screenshots first, gated input later.",
+  "version": "0.1.11",
+  "description": "Desktop AI companion for DeepSeek Harness: single-frame screen awareness, proactive speech (off by default), TTS voice and local companion memory.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",

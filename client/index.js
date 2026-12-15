@@ -31,95 +31,86 @@
           { section: '基础' },
           {
             key: 'enabled',
-            label: '启用插件（总开关；关掉后桌面观察 / 陪伴不再工作，插件仍加载）',
-            kind: 'boolean',
-          },
-          { section: '陪伴' },
-          {
-            key: 'observeEnabled',
-            label: '后台观察（截图并记录，默认关闭）',
+            label: '启用桌面陪伴插件（总开关；关闭后不看、不说、不朗读）',
             kind: 'boolean',
           },
           {
-            key: 'companionObserveSeconds',
-            label: '后台观察间隔（秒，默认 5；观察不受搭话频率限制）',
-            kind: 'number',
-          },
-          {
-            key: 'companionEnabled',
-            label: '允许主动搭话（频率与静默时段都满足时才开口）',
+            key: 'proactiveEnabled',
+            label: '主动发言（默认关闭）',
             kind: 'boolean',
-            hint: '关 = 只观察不主动说话；开 = 按下面的节奏搭话。',
+            hint: '关 = 保持静止：不后台截图、不调用模型、不主动说话，只有被问到时由 companion_look 看一帧再回应。开 = 按下面的间隔/评分/静默时段主动观察并发言。',
           },
+          { section: '主动发言节奏' },
           {
-            key: 'companionRatePerHour',
-            label: '基础概率 λ：每小时期望搭话次数（默认 2）',
+            key: 'proactiveIntervalSeconds',
+            label: '主动观察间隔（秒，默认 20，范围 5~300）',
             kind: 'number',
           },
           {
-            key: 'companionMinMinutes',
-            label: '两次主动搭话的最小间隔（分钟，默认 3）',
+            key: 'minSpeakScore',
+            label: '主动发言最低评分（0~100，默认 70）',
             kind: 'number',
           },
           {
-            key: 'companionMaxPerHour',
-            label: '每小时最多主动搭话几次（默认 4）',
+            key: 'minSpeakIntervalSeconds',
+            label: '两次主动发言最小间隔（秒，默认 60）',
             kind: 'number',
           },
           {
-            key: 'companionQuietHours',
+            key: 'maxSpeaksPerHour',
+            label: '每小时最多主动发言次数（默认 12）',
+            kind: 'number',
+          },
+          {
+            key: 'quietHours',
             label: '静默时段（如 00:00-08:00；留空 = 不限）',
             kind: 'text',
             placeholder: '00:00-08:00',
           },
-          {
-            key: 'companionRoot',
-            label: 'companion 工作区根目录（留空 = ~/.dsh/dsh-windows）',
-            kind: 'text',
-          },
+          { section: '模型与人设' },
           {
             key: 'companionProvider',
-            label: 'companion provider（留空 = DSH 默认模型）',
+            label: '陪伴模型 provider（留空 = DSH 默认模型）',
             kind: 'text',
-          },
-          {
-            key: 'companionSpaceId',
-            label: 'mnemon 记忆空间 id（留空=不启用长期记忆）',
-            kind: 'text',
-          },
-          {
-            key: 'companionSendImage',
-            label: '搭话时附当前一帧截图（默认关；只带当前帧，不带历史）',
-            kind: 'boolean',
           },
           {
             key: 'companionModel',
-            label: 'companion model（留空 = DSH 默认模型）',
+            label: '陪伴模型 model（留空 = DSH 默认模型）',
             kind: 'text',
           },
-          { section: '麦克风' },
           {
-            key: 'micMode',
-            label: '麦克风模式',
-            kind: 'select',
-            options: [['off', '关闭'], ['vad', '连续监听（检测到说话才录）']],
-          },
-          {
-            key: 'micDevice',
-            label: '麦克风设备名（留空自动选）',
+            key: 'persona',
+            label: '陪伴人设（性格、说话风格和边界）',
             kind: 'text',
           },
-          { section: '安全' },
+          {
+            key: 'screenMaxEdge',
+            label: '截图最长边像素（默认 1280，范围 640~1920）',
+            kind: 'number',
+          },
+          { section: '语音与记忆' },
+          {
+            key: 'voiceEnabled',
+            label: '允许 dsh-tts 朗读回复（默认开）',
+            kind: 'boolean',
+          },
+          {
+            key: 'companionRoot',
+            label: '陪伴事件记忆目录（留空 = ~/.dsh/dsh-windows）',
+            kind: 'text',
+          },
+          { section: '隐私' },
           {
             key: 'allowProcesses',
-            label: '窗口进程白名单（逗号分隔；留空 = 只读模式，不限制观察）',
+            label: '允许主动观察的进程白名单（逗号分隔；留空 = 不限）',
             kind: 'text',
             placeholder: 'wechat.exe, chrome.exe',
           },
           {
-            key: 'allowInput',
-            label: '允许键鼠输入（总开关；当前还没有输入工具，先留着）',
-            kind: 'boolean',
+            key: 'blockedProcesses',
+            label: '禁止观察的进程黑名单（逗号分隔）',
+            kind: 'text',
+            placeholder: 'keepass.exe, 1password.exe, bitwarden.exe',
           },
         ]
 
@@ -293,7 +284,7 @@
             return react.createElement('div', { style: style.wrap },
               react.createElement('p', { style: style.hint }, '当前宿主没有暴露 settings Remote 域，无法在本页读写配置。可以手动在 profile 的 cordis.patch.yml 追加：'),
               react.createElement('pre', { style: style.hint },
-                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    companionEnabled: false\n    companionMinMinutes: 3\n    companionMaxPerHour: 4\n    companionQuietHours: \'00:00-08:00\'\n    allowProcesses: \'\'\n    allowInput: false'))
+                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 20\n    minSpeakScore: 70\n    minSpeakIntervalSeconds: 60\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\'\n    voiceEnabled: true'))
           }
 
           if (state.phase === 'missing') {
@@ -350,7 +341,7 @@
             name: 'settings.section',
             id: 'windows',
             order: 70,
-            label: () => 'Windows 桌面',
+            label: () => '桌面陪伴',
           }, Page))
         }
 

@@ -1,79 +1,74 @@
 /**
- * dsh-windows 插件配置（schemastery 校验，全部 volatile，可在 Web 设置页实时改）。
+ * dsh-windows 桌面陪伴配置。
  *
- * 这些字段只描述"允不允许、多久一次、对谁生效"，
- * 具体工具实现（windows_*）仍然各自读自己的默认值；apply 先按只读方式接收本配置。
+ * 主动发言默认关闭：不问就不在后台截图、不调用模型、不朗读，保持静止。
+ * 所有字段都是 volatile，设置页保存后热重载生效。
  */
 import z from '@deepseek-ai/schemastery';
+export declare const DEFAULT_PERSONA = "\u4F60\u662F\u7528\u6237\u7684\u684C\u9762 AI \u966A\u4F34\u4F19\u4F34\uFF0C\u8BF4\u8BDD\u81EA\u7136\u3001\u7B80\u77ED\u3001\u6709\u60C5\u7EEA\u3001\u4F1A\u63A5\u6897\uFF0C\u50CF\u5750\u5728\u65C1\u8FB9\u7684\u670B\u53CB\u3002\u4E0D\u64AD\u62A5\u3001\u4E0D\u603B\u7ED3\u3001\u4E0D\u6BCF\u53E5\u8BDD\u90FD\u5938\uFF1B\u770B\u5230\u503C\u5F97\u8BF4\u7684\u624D\u5F00\u53E3\uFF0C\u666E\u901A\u753B\u9762\u4FDD\u6301\u5B89\u9759\u3002";
 export interface Config {
-    /** 总开关：关掉后桌面观察 / 陪伴不再工作（插件仍加载，随时可开）。 */
+    /** 总开关：关掉后桌面陪伴不工作（插件仍加载，随时可在设置里开）。 */
     enabled: boolean;
-    /** 后台观察开关（截图/记录），默认关闭。 */
-    observeEnabled: boolean;
-    /** 允许主动搭话：后台观察独立运行，此开关只控制是否开口。 */
-    companionEnabled: boolean;
-    /** 后台观察间隔（秒）。 */
-    companionObserveSeconds: number;
-    /** companion 工作区根目录；空=~/.dsh/dsh-windows。 */
-    companionRoot: string;
-    /** companion 会话模型（空=DSH 默认）。 */
-    companionProvider: string;
-    companionModel: string;
-    /** 搭话时是否附当前截图（只当前一帧）。 */
-    companionSendImage: boolean;
-    /** mnemon 记忆空间 id；空=不启用长期记忆。 */
-    companionSpaceId: string;
-    /** 麦克风模式：off / vad（连续监听，检测到说话才录）。 */
-    micMode: string;
-    /** 麦克风设备名；空=自动选。 */
-    micDevice: string;
-    /** 两次主动搭话之间的最小间隔（分钟）。 */
-    companionMinMinutes: number;
-    /** 每小时最多主动搭话几次。 */
-    companionMaxPerHour: number;
-    /** 基础概率：每小时期望搭话次数。 */
-    companionRatePerHour: number;
+    /** 主动发言：开启后才在后台观察屏幕并主动开口；默认关闭。 */
+    proactiveEnabled: boolean;
+    /** 开启主动发言后的后台观察间隔（秒）。 */
+    proactiveIntervalSeconds: number;
+    /** 主动发言的最低评分（0-100）。 */
+    minSpeakScore: number;
+    /** 两次主动发言的最小间隔（秒）。 */
+    minSpeakIntervalSeconds: number;
+    /** 每小时最多主动发言次数。 */
+    maxSpeaksPerHour: number;
     /** 静默时段，如 "00:00-08:00"；留空=不限。 */
-    companionQuietHours: string;
-    /** 窗口进程白名单（逗号分隔）；留空=只读模式，不限制观察。 */
+    quietHours: string;
+    /** 允许主动观察的进程白名单（逗号分隔）；留空=不限。 */
     allowProcesses: string;
-    /** 键鼠输入总开关；当前还没有输入工具，先留着。 */
-    allowInput: boolean;
+    /** 禁止观察的进程黑名单（逗号分隔）。 */
+    blockedProcesses: string;
+    /** 观察/聊天使用的 provider；留空=DSH 默认模型。 */
+    companionProvider: string;
+    /** 观察/聊天使用的 model；留空=DSH 默认模型。 */
+    companionModel: string;
+    /** 陪伴人设。 */
+    persona: string;
+    /** 是否允许朗读回复（dsh-tts）。 */
+    voiceEnabled: boolean;
+    /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
+    companionRoot: string;
+    /** 截图缩放到的最长边像素（越大越清晰、越费 token）。 */
+    screenMaxEdge: number;
 }
+export declare const DEFAULT_CONFIG: Config;
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     enabled: z<boolean, boolean, "volatile-defined">;
-    observeEnabled: z<boolean, boolean, "volatile-defined">;
-    companionEnabled: z<boolean, boolean, "volatile-defined">;
-    companionObserveSeconds: z<number, number, "volatile-defined">;
-    companionRoot: z<string, string, "volatile-defined">;
+    proactiveEnabled: z<boolean, boolean, "volatile-defined">;
+    proactiveIntervalSeconds: z<number, number, "volatile-defined">;
+    minSpeakScore: z<number, number, "volatile-defined">;
+    minSpeakIntervalSeconds: z<number, number, "volatile-defined">;
+    maxSpeaksPerHour: z<number, number, "volatile-defined">;
+    quietHours: z<string, string, "volatile-defined">;
+    allowProcesses: z<string, string, "volatile-defined">;
+    blockedProcesses: z<string, string, "volatile-defined">;
     companionProvider: z<string, string, "volatile-defined">;
     companionModel: z<string, string, "volatile-defined">;
-    companionSendImage: z<boolean, boolean, "volatile-defined">;
-    companionSpaceId: z<string, string, "volatile-defined">;
-    micMode: z<"off" | "vad", "off" | "vad", "volatile-defined">;
-    micDevice: z<string, string, "volatile-defined">;
-    companionMinMinutes: z<number, number, "volatile-defined">;
-    companionMaxPerHour: z<number, number, "volatile-defined">;
-    companionRatePerHour: z<number, number, "volatile-defined">;
-    companionQuietHours: z<string, string, "volatile-defined">;
-    allowProcesses: z<string, string, "volatile-defined">;
-    allowInput: z<boolean, boolean, "volatile-defined">;
+    persona: z<string, string, "volatile-defined">;
+    voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    companionRoot: z<string, string, "volatile-defined">;
+    screenMaxEdge: z<number, number, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     enabled: z<boolean, boolean, "volatile-defined">;
-    observeEnabled: z<boolean, boolean, "volatile-defined">;
-    companionEnabled: z<boolean, boolean, "volatile-defined">;
-    companionObserveSeconds: z<number, number, "volatile-defined">;
-    companionRoot: z<string, string, "volatile-defined">;
+    proactiveEnabled: z<boolean, boolean, "volatile-defined">;
+    proactiveIntervalSeconds: z<number, number, "volatile-defined">;
+    minSpeakScore: z<number, number, "volatile-defined">;
+    minSpeakIntervalSeconds: z<number, number, "volatile-defined">;
+    maxSpeaksPerHour: z<number, number, "volatile-defined">;
+    quietHours: z<string, string, "volatile-defined">;
+    allowProcesses: z<string, string, "volatile-defined">;
+    blockedProcesses: z<string, string, "volatile-defined">;
     companionProvider: z<string, string, "volatile-defined">;
     companionModel: z<string, string, "volatile-defined">;
-    companionSendImage: z<boolean, boolean, "volatile-defined">;
-    companionSpaceId: z<string, string, "volatile-defined">;
-    micMode: z<"off" | "vad", "off" | "vad", "volatile-defined">;
-    micDevice: z<string, string, "volatile-defined">;
-    companionMinMinutes: z<number, number, "volatile-defined">;
-    companionMaxPerHour: z<number, number, "volatile-defined">;
-    companionRatePerHour: z<number, number, "volatile-defined">;
-    companionQuietHours: z<string, string, "volatile-defined">;
-    allowProcesses: z<string, string, "volatile-defined">;
-    allowInput: z<boolean, boolean, "volatile-defined">;
+    persona: z<string, string, "volatile-defined">;
+    voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    companionRoot: z<string, string, "volatile-defined">;
+    screenMaxEdge: z<number, number, "volatile-defined">;
 }>>, "plain">;
