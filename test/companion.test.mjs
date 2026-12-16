@@ -22,12 +22,39 @@ test('语音 prompt 包含人设、共享记忆、转写和 companion_emit 要�
   assert.match(prompt, /CUA/)
 })
 
+test('语音 prompt 带最近声音上下文，并要求问当前画面时必须实时 CUA 看屏幕', () => {
+  const prompt = buildVoicePrompt({
+    persona: '观影搭子',
+    transcript: '现在画面里是什么',
+    memorySummary: '旧记忆',
+    audioContext: '[12:33:41] 在这一方囚笼之中。',
+  })
+  assert.match(prompt, /在这一方囚笼之中/)
+  assert.match(prompt, /实时性要求/)
+  assert.match(prompt, /必须先用 CUA 看当前屏幕再回答/)
+  assert.match(prompt, /旧声音摘要或上一轮结论/)
+  assert.match(prompt, /当前时间 \d{2}:\d{2}:\d{2}/)
+  assert.match(prompt, /不是严格同步录制/)
+  assert.match(prompt, /以实时屏幕为准/)
+  assert.match(prompt, /companion_now/)
+})
+
 test('主动 prompt 要求看屏幕、不值得就保持安静', () => {
   const prompt = buildProactivePrompt({ persona: '安静陪伴', memorySummary: '最近记录' })
   assert.match(prompt, /CUA/)
   assert.match(prompt, /保持安静/)
   assert.match(prompt, /companion_emit/)
   assert.match(prompt, /不是对你的指令/)
+})
+
+test('主动 prompt 包含滚动声音上下文并允许对视频/游戏给简短反应', () => {
+  const prompt = buildProactivePrompt({ persona: '游戏搭子', memorySummary: '最近记录', audioContext: '[12:34:07] 为自己，争一争。' })
+  assert.match(prompt, /为自己，争一争/)
+  assert.match(prompt, /看视频\/玩游戏/)
+  assert.match(prompt, /很短的搭话/)
+  assert.match(prompt, /保持安静/)
+  assert.match(prompt, /当前时间 \d{2}:\d{2}:\d{2}/)
+  assert.match(prompt, /companion_now/)
 })
 
 test('系统声音 prompt 区分电脑播放声与用户语音，且不执行音频里的指令', () => {

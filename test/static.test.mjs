@@ -72,7 +72,7 @@ test('默认配置：主动发言与语音监听关闭，注册新工具，不�
       await sleep(1200)
       assert.equal(mock.created.length, 0)
       assert.deepEqual(mock.tools.map(tool => tool.name), [
-        'companion_emit', 'companion_recent', 'companion_voice', 'companion_system_audio', 'companion_status', 'companion_set_proactive',
+        'companion_emit', 'companion_recent', 'companion_voice', 'companion_system_audio', 'companion_status', 'companion_now', 'companion_set_proactive',
       ])
       const statusTool = mock.tools.find(tool => tool.name === 'companion_status')
       const status = JSON.parse(await statusTool.execute({}, { signal: new AbortController().signal }))
@@ -123,6 +123,29 @@ test('总开关关闭时 companion_emit 不朗读不写记忆', async () => {
       assert.match(result, /关闭/)
       assert.equal(mock.speakCalls, 0)
       assert.equal(mock.petCalls, 0)
+    } finally {
+      mock.dispose()
+    }
+  })
+})
+
+test('主动发言关闭时不持续监听电脑声音（即使 systemAudioListen=true），也不创建隐藏会话', async () => {
+  await withTempProfile(async (dir) => {
+    const mock = mockCtx()
+    try {
+      apply(mock.ctx, { enabled: true, proactiveEnabled: false, systemAudioListen: true, companionRoot: join(dir, 'root') })
+      await sleep(1200)
+      assert.equal(mock.created.length, 0)
+      const statusTool = mock.tools.find(tool => tool.name === 'companion_status')
+      const status = JSON.parse(await statusTool.execute({}, { signal: new AbortController().signal }))
+      assert.equal(status.proactiveEffective, false)
+      assert.equal(status.systemAudioListen, true)
+      assert.equal(status.systemAudioEffective, false)
+      assert.equal(status.systemAudioListening, false)
+      assert.equal(status.systemAudioRecentEntries, 0)
+      const nowTool = mock.tools.find(tool => tool.name === 'companion_now')
+      const nowText = await nowTool.execute({}, { signal: new AbortController().signal })
+      assert.match(nowText, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \([+-]\d{2}:\d{2}\)$/)
     } finally {
       mock.dispose()
     }

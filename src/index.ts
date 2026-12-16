@@ -26,7 +26,6 @@ import { startSystemAudioVad } from './loopback.js'
 import { activeProcessName } from './wininfo.js'
 import {
   buildProactivePrompt,
-  buildSystemAudioPrompt,
   buildVoicePrompt,
   clearTts,
   ensureCompanionAgent,
@@ -112,6 +111,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastSystemAudioAt = 0
   let lastSystemAudioError = ''
   let suppressSystemAudioUntil = 0
+  let systemAudioBuffer: Array<{ at: number; text: string }> = []
   let proactiveAttempts: number[] = []
   let spokeTimes: number[] = []
   const disposers: Array<() => void> = []
@@ -126,7 +126,11 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }
   const effectiveSystemAudioListen = (): boolean => {
     const cfg = current()
-    return cfg.enabled && (runtimeSystemAudio ?? cfg.systemAudioListen)
+    const allowed = runtimeSystemAudio ?? cfg.systemAudioListen
+    // 听电脑/游戏声音属于后台“环境感知”：只在主动发言开启时持续采集。
+    // 主动发言关闭时，语音唤醒只提供即时画面（CUA），不采瞬时声音——
+    // 几秒的声音片段缺少上下文，对“现在画面里是什么”没什么帮助，还会增加延迟。
+    return cfg.enabled && allowed && effectiveProactive()
   }
   const logError = (message: string): void => { lastError = message }
 
@@ -202,6 +206,46 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     return { text, ...(emotion === undefined ? {} : { emotion }), spoke, message }
   }
 
+  const pushSystemAudioBuffer = (at: number, text: string): void => {
+    systemAudioBuffer.push({ at, text })
+    const cutoff = at - 45_000
+    while (systemAudioBuffer.length > 0 && systemAudioBuffer[0]!.at < cutoff) systemAudioBuffer.shift()
+    let total = systemAudioBuffer.reduce((sum, item) => sum + item.text.length, 0)
+    while (systemAudioBuffer.length > 1 && total > 1500) {
+      total -= systemAudioBuffer[0]!.text.length
+      systemAudioBuffer.shift()
+    }
+  }
+
+  const recentSystemAudioText = (windowMs = 30_000): string => {
+    const cutoff = Date.now() - windowMs
+    const items = systemAudioBuffer.filter(item => item.at >= cutoff)
+    if (items.length === 0) return ''
+    const text = items
+      .map(item => '[' + new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false }) + '] ' + item.text)
+      .join('\n')
+    return text.length > 1500 ? text.slice(-1500) : text
+  }
+
+  const preemptHiddenTurn = async (handle: CompanionHandle): Promise<void> => {
+    const agent = handle.agent
+    try { agent.inbox?.clear?.() } catch { /* 清空排队失败不影响新提问 */ }
+    if (agent.status !== 'running' || typeof agent.cancel !== 'function') return
+    try {
+      // 新的语音提问优先级最高：打断正在进行的旧轮次（可能是上一句语音、主动检查），
+      // 避免等旧轮次结束后才处理，保证“问当前画面”时拿到的是此刻的屏幕与声音。
+      agent.cancel({ kind: 'user' })
+      if (typeof agent.whenIdle === 'function') {
+        await Promise.race([
+          Promise.resolve(agent.whenIdle()).catch(() => undefined),
+          new Promise(resolve => setTimeout(resolve, 1500)),
+        ])
+      }
+    } catch {
+      // 取消失败时退回普通排队
+    }
+  }
+
   const handleVoiceSegment = (path: string, ms: number): void => {
     voiceChain = voiceChain.then(async () => {
       try {
@@ -221,10 +265,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         void memory.append(voiceEntry)
         const handle = await ensureVoiceAgent()
         if (handle === undefined) return
+        await preemptHiddenTurn(handle)
         await sendCompanionPrompt(handle, buildVoicePrompt({
           persona: cfg.persona,
           transcript,
           memorySummary: memory.summary(8),
+          audioContext: effectiveProactive() ? recentSystemAudioText(15_000) : '',
         }))
         lastError = ''
       } catch (error) {
@@ -271,6 +317,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         if (transcript === '' || looksLikeOwnVoice(transcript)) return
         lastSystemAudioTranscript = transcript
         lastSystemAudioAt = Date.now()
+        pushSystemAudioBuffer(lastSystemAudioAt, transcript)
         const entry: MemoryEntry = {
           at: lastSystemAudioAt,
           kind: 'system',
@@ -279,13 +326,6 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           line: '',
         }
         void memory.append(entry)
-        const handle = await ensureVoiceAgent()
-        if (handle === undefined) return
-        await sendCompanionPrompt(handle, buildSystemAudioPrompt({
-          persona: cfg.persona,
-          transcript,
-          memorySummary: memory.summary(10),
-        }))
         lastSystemAudioError = ''
       } catch (error) {
         if (!disposed) lastSystemAudioError = '系统音频处理失败：' + (error instanceof Error ? error.message : String(error))
@@ -378,9 +418,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       proactiveAttempts.push(now)
       const handle = await ensureVoiceAgent()
       if (handle === undefined) return
+      if (handle.agent.status === 'running') return
+      if (Date.now() - lastVoiceAt < 4000) return
       await sendCompanionPrompt(handle, buildProactivePrompt({
         persona: cfg.persona,
         memorySummary: memory.summary(8),
+        audioContext: recentSystemAudioText(20_000),
       }))
       lastError = ''
     } catch (error) {
@@ -407,6 +450,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       systemAudioOverride: runtimeSystemAudio ?? null,
       systemAudioEffective: effectiveSystemAudioListen(),
       systemAudioListening: systemAudioListener !== undefined,
+      systemAudioRecentEntries: systemAudioBuffer.length,
       ttsAvailable: tts !== undefined,
       asrAvailable: tts?.transcribe !== undefined,
       memoryEntries: memory.entries.length,
@@ -492,7 +536,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
 
   register(defineTool({
     name: 'companion_system_audio',
-    description: '控制系统音频回环监听（WASAPI loopback 采集电脑播放的游戏/视频/系统声音，独立于麦克风）。action=start 开始，stop 停止，status 查看状态。持久开关在设置页的 systemAudioListen。',
+    description: '控制“听电脑/游戏声音”通道（WASAPI loopback）。声音只在主动发言开启时持续采集；主动发言关闭时不采集（语音唤醒只实时看画面）；采集内容进入滚动上下文，不会每段声音触发一次回复。action=start 开始，stop 停止，status 查看状态。持久开关在设置页的 systemAudioListen。',
     parameters: {
       action: { type: 'string', required: true, description: 'start / stop / status' },
     },
@@ -522,6 +566,23 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     output: textOutput(),
     isConcurrencySafe: () => true,
     execute: async () => JSON.stringify(status(), null, 2),
+  }))
+
+  register(defineTool({
+    name: 'companion_now',
+    description: '返回本机当前日期时间（带时区）。隐藏陪伴会话在用 CUA 看完屏幕后可调用它记录“画面观察时间”；图像本身没有时间戳，该时间是工具调用时刻。',
+    parameters: {},
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async () => {
+      const now = new Date()
+      const pad = (n: number, w = 2) => String(n).padStart(w, '0')
+      const offset = -now.getTimezoneOffset()
+      const sign = offset >= 0 ? '+' : '-'
+      const oh = Math.floor(Math.abs(offset) / 60)
+      const om = Math.abs(offset) % 60
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)} (${sign}${pad(oh)}:${pad(om)})`
+    },
   }))
 
   register(defineTool({

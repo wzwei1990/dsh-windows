@@ -35,5 +35,5 @@ companion_set_proactive { enabled: true|false }      # 本次运行临时开关�
 2. “用语音聊 / 开始听我说话”：调用 `companion_voice({ action: "start" })`；提醒持久开关在设置页 `voiceListen`。
 3. “刚才语音聊了什么”：调用 `companion_recent` 读取共享摘要；完整语音会话记录在 `windows-companion-voice` 会话里。
 4. “别听了/安静”：调用 `companion_voice({ action: "stop" })` 和/或 `companion_set_proactive({ enabled: false })`。
-5. “听听电脑/游戏的声音”：调用 `companion_system_audio({ action: "start" })`；声音会以“电脑系统播放的声音”身份进入隐藏语音会话，不会当成用户直接说话。
+5. “听听电脑/游戏的声音”：需要主动发言开启（后台持续听）；主动发言关闭时不采电脑声音，语音唤醒只实时看画面。`companion_system_audio({ action: "start" })` 只控制该通道的子开关；声音进入滚动上下文，不逐段触发回复。
 6. “帮我点一下/关窗口”：使用 DSH 内置 CUA，而不是本插件。

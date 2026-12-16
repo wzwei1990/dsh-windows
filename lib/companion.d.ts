@@ -11,6 +11,13 @@ export declare const VOICE_SESSION_ID = "windows-companion-voice";
 export interface CompanionAgentLike {
     followup(message: unknown): Promise<unknown> | void;
     whenIdle?(): Promise<unknown>;
+    status?: 'idle' | 'running';
+    cancel?(cause: {
+        kind: 'user';
+    }): void;
+    inbox?: {
+        clear?(): void;
+    };
     session?: unknown;
 }
 export interface CompanionHandle {
@@ -52,10 +59,12 @@ export declare function buildVoicePrompt(input: {
     persona: string;
     transcript: string;
     memorySummary?: string;
+    audioContext?: string;
 }): string;
 export declare function buildProactivePrompt(input: {
     persona: string;
     memorySummary?: string;
+    audioContext?: string;
 }): string;
 export declare function buildSystemAudioPrompt(input: {
     persona: string;
