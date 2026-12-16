@@ -22,9 +22,11 @@ import { join } from 'node:path'
 import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
 import { LiveConfig } from './liveconfig.js'
 import { startMicVad } from './mic.js'
+import { startSystemAudioVad } from './loopback.js'
 import { activeProcessName } from './wininfo.js'
 import {
   buildProactivePrompt,
+  buildSystemAudioPrompt,
   buildVoicePrompt,
   clearTts,
   ensureCompanionAgent,
@@ -91,17 +93,25 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let disposed = false
   let runtimeProactive: boolean | undefined
   let runtimeVoiceListen: boolean | undefined
+  let runtimeSystemAudio: boolean | undefined
   let proactiveChecking = false
   let voiceHandle: CompanionHandle | undefined
   let voiceHandleStarting: Promise<CompanionHandle | undefined> | undefined
   let voiceListener: { stop: () => void } | undefined
   let voiceListenerDevice = ''
+  let systemAudioListener: { stop: () => void } | undefined
+  let systemAudioRetryAt = 0
   let voiceChain: Promise<void> = Promise.resolve()
+  let systemAudioChain: Promise<void> = Promise.resolve()
   let lastProactiveAt = 0
   let lastSpokeAt = 0
   let lastError = ''
   let lastVoiceTranscript = ''
   let lastVoiceAt = 0
+  let lastSystemAudioTranscript = ''
+  let lastSystemAudioAt = 0
+  let lastSystemAudioError = ''
+  let suppressSystemAudioUntil = 0
   let proactiveAttempts: number[] = []
   let spokeTimes: number[] = []
   const disposers: Array<() => void> = []
@@ -113,6 +123,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   const effectiveVoiceListen = (): boolean => {
     const cfg = current()
     return cfg.enabled && (runtimeVoiceListen ?? cfg.voiceListen)
+  }
+  const effectiveSystemAudioListen = (): boolean => {
+    const cfg = current()
+    return cfg.enabled && (runtimeSystemAudio ?? cfg.systemAudioListen)
   }
   const logError = (message: string): void => { lastError = message }
 
@@ -170,6 +184,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       if (spoke) {
         lastSpokeAt = Date.now()
         spokeTimes.push(lastSpokeAt)
+        // 系统音频回环会采到我们自己的 TTS 播放声：估算朗读时长，期间丢弃回环段避免自说自话循环。
+        suppressSystemAudioUntil = Math.max(suppressSystemAudioUntil, Date.now() + Math.max(3000, text.length * 350))
       }
     }
     if (emotion !== undefined) await callPetReact(emotion, text)
@@ -228,6 +244,90 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       log: message => logError(message),
     })
     voiceListenerDevice = device.trim()
+  }
+
+  const looksLikeOwnVoice = (transcript: string): boolean => {
+    const norm = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase()
+    const heard = norm(transcript)
+    if (heard === '') return false
+    const now = Date.now()
+    for (const entry of memory.recent(20)) {
+      if (entry.kind !== 'emit' || entry.line === undefined) continue
+      if (now - entry.at > 90_000) continue
+      const own = norm(entry.line)
+      if (own.length >= 2 && (heard.includes(own) || own.includes(heard))) return true
+    }
+    return false
+  }
+
+  const handleSystemAudioSegment = (path: string, ms: number): void => {
+    systemAudioChain = systemAudioChain.then(async () => {
+      try {
+        const cfg = current()
+        if (!cfg.enabled || !effectiveSystemAudioListen()) return
+        // 正在朗读或刚朗读完：这一句是系统回环采到的自己的 TTS 声音，跳过。
+        if (Date.now() < suppressSystemAudioUntil) return
+        const transcript = await transcribeAudio(ctx, path)
+        if (transcript === '' || looksLikeOwnVoice(transcript)) return
+        lastSystemAudioTranscript = transcript
+        lastSystemAudioAt = Date.now()
+        const entry: MemoryEntry = {
+          at: lastSystemAudioAt,
+          kind: 'system',
+          activity: '系统声音：' + transcript.slice(0, 400),
+          transcript: transcript.slice(0, 800),
+          line: '',
+        }
+        void memory.append(entry)
+        const handle = await ensureVoiceAgent()
+        if (handle === undefined) return
+        await sendCompanionPrompt(handle, buildSystemAudioPrompt({
+          persona: cfg.persona,
+          transcript,
+          memorySummary: memory.summary(10),
+        }))
+        lastSystemAudioError = ''
+      } catch (error) {
+        if (!disposed) lastSystemAudioError = '系统音频处理失败：' + (error instanceof Error ? error.message : String(error))
+      } finally {
+        await unlink(path).catch(() => undefined)
+      }
+    }).catch(() => undefined)
+  }
+
+  const startSystemAudioListener = (): void => {
+    if (systemAudioListener !== undefined) return
+    let active: { stop: () => void } | undefined
+    const listener = startSystemAudioVad({
+      onSegment: (path, ms) => handleSystemAudioSegment(path, ms),
+      log: message => { lastSystemAudioError = message },
+      onError: message => {
+        lastSystemAudioError = message
+        systemAudioRetryAt = Date.now() + 30_000
+        if (systemAudioListener === listener) systemAudioListener = undefined
+        try { active?.stop() } catch { /* 忽略 */ }
+      },
+    })
+    active = listener
+    systemAudioListener = listener
+  }
+
+  const stopSystemAudioListener = (): void => {
+    if (systemAudioListener === undefined) return
+    try { systemAudioListener.stop() } catch { /* 忽略停止异常 */ }
+    systemAudioListener = undefined
+  }
+
+  const reconcileSystemAudioListener = (): void => {
+    if (disposed) return
+    const want = effectiveSystemAudioListen()
+    if (!want) {
+      stopSystemAudioListener()
+      return
+    }
+    if (systemAudioListener !== undefined) return
+    if (Date.now() < systemAudioRetryAt) return
+    startSystemAudioListener()
   }
 
   const stopVoiceListener = (): void => {
@@ -303,6 +403,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       voiceListenOverride: runtimeVoiceListen ?? null,
       voiceListenEffective: effectiveVoiceListen(),
       voiceListening: voiceListener !== undefined,
+      systemAudioListen: cfg.systemAudioListen,
+      systemAudioOverride: runtimeSystemAudio ?? null,
+      systemAudioEffective: effectiveSystemAudioListen(),
+      systemAudioListening: systemAudioListener !== undefined,
       ttsAvailable: tts !== undefined,
       asrAvailable: tts?.transcribe !== undefined,
       memoryEntries: memory.entries.length,
@@ -316,6 +420,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       lastSpokeAt: lastSpokeAt === 0 ? null : lastSpokeAt,
       lastVoiceAt: lastVoiceAt === 0 ? null : lastVoiceAt,
       lastVoiceTranscript: lastVoiceTranscript === '' ? null : lastVoiceTranscript,
+      lastSystemAudioAt: lastSystemAudioAt === 0 ? null : lastSystemAudioAt,
+      lastSystemAudioTranscript: lastSystemAudioTranscript === '' ? null : lastSystemAudioTranscript,
+      lastSystemAudioError: lastSystemAudioError === '' ? null : lastSystemAudioError,
       lastError: lastError === '' ? null : lastError,
     }
   }
@@ -384,6 +491,31 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }))
 
   register(defineTool({
+    name: 'companion_system_audio',
+    description: '控制系统音频回环监听（WASAPI loopback 采集电脑播放的游戏/视频/系统声音，独立于麦克风）。action=start 开始，stop 停止，status 查看状态。持久开关在设置页的 systemAudioListen。',
+    parameters: {
+      action: { type: 'string', required: true, description: 'start / stop / status' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async (args) => {
+      const input = args as { action: string }
+      const action = String(input.action ?? '').trim().toLowerCase()
+      if (action === 'start') runtimeSystemAudio = true
+      else if (action === 'stop') runtimeSystemAudio = false
+      else if (action !== 'status') return 'action 必须是 start / stop / status'
+      reconcileSystemAudioListener()
+      return JSON.stringify({
+        systemAudioEffective: effectiveSystemAudioListen(),
+        systemAudioListening: systemAudioListener !== undefined,
+        systemAudioListen: current().systemAudioListen,
+        systemAudioOverride: runtimeSystemAudio ?? null,
+        lastError: lastSystemAudioError === '' ? null : lastSystemAudioError,
+      }, null, 2)
+    },
+  }))
+
+  register(defineTool({
     name: 'companion_status',
     description: '查看桌面陪伴状态：主动发言是否开启、语音监听、隐藏语音会话、dsh-tts/ASR 是否可用、最近语音/发言与错误。',
     parameters: {},
@@ -416,6 +548,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   const housekeeping = setInterval(() => {
     if (disposed) return
     reconcileVoiceListener()
+    reconcileSystemAudioListener()
     void tickProactive()
   }, 1000)
   const timer = housekeeping as unknown as { unref?: () => void }
@@ -426,6 +559,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     disposed = true
     clearInterval(housekeeping)
     stopVoiceListener()
+    stopSystemAudioListener()
     if (voiceHandle?.dispose !== undefined) void voiceHandle.dispose().catch(() => undefined)
     voiceHandle = undefined
     for (const dispose of disposers.splice(0)) {

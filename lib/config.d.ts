@@ -37,6 +37,8 @@ export interface Config {
     voiceListen: boolean;
     /** 麦克风设备名（留空自动选）。 */
     voiceDevice: string;
+    /** 系统音频回环监听（游戏/视频/电脑播放声，独立于麦克风；默认关闭）。 */
+    systemAudioListen: boolean;
     /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
     companionRoot: string;
     /** 语音陪伴会话挂载到哪个 DSH 工作区（按标题查找；不存在时在该目录创建）。 */
@@ -59,6 +61,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
     voiceListen: z<boolean, boolean, "volatile-defined">;
     voiceDevice: z<string, string, "volatile-defined">;
+    systemAudioListen: z<boolean, boolean, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
     companionWorkspace: z<string, string, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
@@ -77,6 +80,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
     voiceListen: z<boolean, boolean, "volatile-defined">;
     voiceDevice: z<string, string, "volatile-defined">;
+    systemAudioListen: z<boolean, boolean, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
     companionWorkspace: z<string, string, "volatile-defined">;
 }>>, "plain">;

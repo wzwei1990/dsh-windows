@@ -57,6 +57,11 @@ export declare function buildProactivePrompt(input: {
     persona: string;
     memorySummary?: string;
 }): string;
+export declare function buildSystemAudioPrompt(input: {
+    persona: string;
+    transcript: string;
+    memorySummary?: string;
+}): string;
 /** 创建/恢复隐藏的语音陪伴会话（持久 session id = windows-companion-voice）。 */
 export declare function ensureCompanionAgent(ctx: Context, opts: CompanionSessionOptions): Promise<CompanionHandle | undefined>;
 /** 给隐藏语音陪伴会话追加一条输入（不进入当前文字会话）。 */

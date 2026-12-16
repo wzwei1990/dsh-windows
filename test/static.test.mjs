@@ -72,7 +72,7 @@ test('默认配置：主动发言与语音监听关闭，注册新工具，不�
       await sleep(1200)
       assert.equal(mock.created.length, 0)
       assert.deepEqual(mock.tools.map(tool => tool.name), [
-        'companion_emit', 'companion_recent', 'companion_voice', 'companion_status', 'companion_set_proactive',
+        'companion_emit', 'companion_recent', 'companion_voice', 'companion_system_audio', 'companion_status', 'companion_set_proactive',
       ])
       const statusTool = mock.tools.find(tool => tool.name === 'companion_status')
       const status = JSON.parse(await statusTool.execute({}, { signal: new AbortController().signal }))
@@ -80,6 +80,8 @@ test('默认配置：主动发言与语音监听关闭，注册新工具，不�
       assert.equal(status.proactiveEffective, false)
       assert.equal(status.voiceListen, false)
       assert.equal(status.voiceListening, false)
+      assert.equal(status.systemAudioListen, false)
+      assert.equal(status.systemAudioListening, false)
       assert.equal(status.voiceSession.id, 'windows-companion-voice')
       assert.equal(status.ttsAvailable, true)
       assert.equal(status.asrAvailable, true)

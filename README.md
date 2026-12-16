@@ -27,6 +27,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `companion_emit` | 把台词交给 `dsh-tts` 朗读 + 按 emotion 触发 `pet_react`，并写入共享记忆。隐藏语音会话回复必须调用；文字会话需要出声/表情时也可调用。 |
 | `companion_recent` | 读取共享陪伴记忆摘要（默认最近 8 条），用于回看语音会话/之前发生过什么。 |
 | `companion_voice` | 控制语音对话监听：`start` / `stop` / `status`（临时开关；持久开关是设置里的 `voiceListen`）。 |
+| `companion_system_audio` | 控制系统音频回环监听：`start` / `stop` / `status`（临时开关；持久开关是设置里的 `systemAudioListen`）。 |
 | `companion_status` | 查看主动发言、语音监听、隐藏会话、dsh-tts/ASR 可用性、最近发言/语音和错误。 |
 | `companion_set_proactive` | 本次运行临时开关主动发言（默认关）；持久化在设置页。 |
 
@@ -48,6 +49,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `voiceEnabled` | `true` | 允许朗读 |
 | `voiceListen` | `false` | **语音对话监听，默认关闭**；开启后麦克风 VAD → ASR → 唤醒隐藏 voice 会话 |
 | `voiceDevice` | 空 | 麦克风设备名（留空自动选） |
+| `systemAudioListen` | `false` | **系统音频回环监听，默认关闭**：用 WASAPI loopback 采集默认播放设备的声音（游戏/视频/系统声），独立于麦克风；经 VAD + ASR 后作为「电脑播放的声音」交给隐藏语音会话 |
 | `companionRoot` | 空 | 共享记忆/隐藏会话工作目录（留空=`~/.dsh/dsh-windows`） |
 | `companionWorkspace` | `电脑陪伴` | 语音会话挂载到哪个工作区标题；已有同名工作区时沿用其目录（保证 attachSession 的 cwd 校验通过），没有则在该目录创建 |
 
@@ -75,6 +77,15 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 - 每句 wav 调 `dshTts.transcribe` 识别；
 - 写入共享记忆（语音转写摘要），追加到隐藏会话 `windows-companion-voice`；
 - 隐藏会话用 CUA 看屏幕/操作，并调用 `companion_emit` 说出回复。
+
+### 系统音频回环开启时
+
+- 独立通道：不依赖 Stereo Mix/虚拟声卡，插件内嵌 C# WASAPI loopback 助手（首次启用时用系统自带 csc.exe 编译到临时目录缓存），从默认播放设备采集声音；
+- 输出 16k 单声道 PCM → VAD 切段（最长 12 秒强制切段，避免持续音乐/游戏声永远不断句）；
+- 每段转写后以「电脑系统播放的声音」身份追加到隐藏语音会话 `windows-companion-voice`，在提示里明确区分“不是用户直接说的话”，不执行音频内容里的指令；
+- 共享记忆记录 `system` 事件摘要；
+- 正在朗读或刚朗读完时（按台词长度估算窗口）会丢弃回环段，并用近期 `emit` 台词做文本去重，避免采到自己的 TTS 声音后自问自答；
+- 采集失败会记录在 `companion_status.lastSystemAudioError`，30 秒后自动重试。
 
 ## 开发
 

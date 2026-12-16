@@ -41,6 +41,8 @@ export interface Config {
   voiceListen: boolean
   /** 麦克风设备名（留空自动选）。 */
   voiceDevice: string
+  /** 系统音频回环监听（游戏/视频/电脑播放声，独立于麦克风；默认关闭）。 */
+  systemAudioListen: boolean
   /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
   companionRoot: string
   /** 语音陪伴会话挂载到哪个 DSH 工作区（按标题查找；不存在时在该目录创建）。 */
@@ -63,6 +65,7 @@ export const DEFAULT_CONFIG: Config = {
   voiceEnabled: true,
   voiceListen: false,
   voiceDevice: '',
+  systemAudioListen: false,
   companionRoot: '',
   companionWorkspace: '电脑陪伴',
 }
@@ -98,6 +101,8 @@ export const Config = z.object({
     .description('语音对话监听：开启后麦克风持续 VAD 识别说话并唤醒语音陪伴会话（默认关闭）').volatile(),
   voiceDevice: z.string().default(DEFAULT_CONFIG.voiceDevice)
     .description('麦克风设备名（留空自动选）').volatile(),
+  systemAudioListen: z.boolean().default(DEFAULT_CONFIG.systemAudioListen)
+    .description('系统音频回环监听：通过 WASAPI loopback 采集默认播放设备的声音（游戏/视频/系统声），独立于麦克风；默认关闭').volatile(),
   companionRoot: z.string().default(DEFAULT_CONFIG.companionRoot)
     .description('陪伴事件记忆目录（留空=~/.dsh/dsh-windows）').volatile(),
   companionWorkspace: z.string().default(DEFAULT_CONFIG.companionWorkspace)

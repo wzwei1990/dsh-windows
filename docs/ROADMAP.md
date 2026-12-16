@@ -9,6 +9,7 @@
 - [x] 主动发言默认关闭；开启后经闸门唤醒隐藏会话，由它用 CUA 看屏幕并决定是否开口
 - [x] 语音对话默认关闭；开启后麦克风 VAD → dsh-tts ASR → 隐藏会话，用户开口时打断 TTS
 - [x] 配置热读取（设置保存立即生效）
+- [x] 独立系统音频回环通道（WASAPI loopback）+ 默认关闭开关 `systemAudioListen` + `companion_system_audio` 工具；自动跳过自己的 TTS 回环
 
 ## 下一阶段
 

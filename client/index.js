@@ -101,6 +101,12 @@
             kind: 'text',
           },
           {
+            key: 'systemAudioListen',
+            label: '系统音频回环监听（游戏/视频/电脑播放声，默认关闭）',
+            kind: 'boolean',
+            hint: '独立于麦克风：WASAPI loopback 采默认播放设备的声音，经 VAD + ASR 后交给隐藏语音会话；自己的朗读播放期间会自动跳过。',
+          },
+          {
             key: 'companionRoot',
             label: '陪伴事件记忆目录（留空 = ~/.dsh/dsh-windows）',
             kind: 'text',
@@ -296,7 +302,7 @@
             return react.createElement('div', { style: style.wrap },
               react.createElement('p', { style: style.hint }, '当前宿主没有暴露 settings Remote 域，无法在本页读写配置。可以手动在 profile 的 cordis.patch.yml 追加：'),
               react.createElement('pre', { style: style.hint },
-                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 20\n    minSpeakIntervalSeconds: 60\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\'\n    voiceEnabled: true\n    voiceListen: false'))
+                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 20\n    minSpeakIntervalSeconds: 60\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\'\n    voiceEnabled: true\n    voiceListen: false\n    systemAudioListen: false'))
           }
 
           if (state.phase === 'missing') {
