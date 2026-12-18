@@ -31,20 +31,31 @@
           { section: '基础' },
           {
             key: 'enabled',
-            label: '启用桌面陪伴插件（总开关；关闭后不看、不说、不朗读）',
+            label: '启用桌面陪伴插件（总开关；关闭后完全静默：不截屏、不听声音、不监听麦克风、不主动说话）',
             kind: 'boolean',
           },
           {
             key: 'proactiveEnabled',
-            label: '主动发言（默认关闭）',
+            label: '主动发言（开 = 后台陪看/听电脑声音/主动搭话；关 = 只保留语音唤醒提问）',
             kind: 'boolean',
-            hint: '关 = 保持静止：不后台截图、不调用模型、不主动说话，只有被问到时由 companion_look 看一帧再回应。开 = 按下面的间隔/评分/静默时段主动观察并发言。',
+            hint: '只在插件总开关开启时生效。开：后台定时截屏 + 系统声音回环（游戏/视频声），快速多模态模型同步理解「画面+声音」，值得就主动说话。关：不截屏、不听电脑声音、不主动说话；你说话仍可通过麦克风语音唤醒（实时看画面后回答）。总开关关闭时则全部停止。',
           },
-          { section: '主动发言节奏' },
+          { section: '快速陪看节奏' },
           {
             key: 'proactiveIntervalSeconds',
-            label: '主动观察间隔（秒，默认 20，范围 5~300）',
+            label: '陪看采样间隔（秒，默认 12，范围 5~300）',
             kind: 'number',
+          },
+          {
+            key: 'screenMaxEdge',
+            label: '观察截图最长边像素（默认 1280，范围 640~1920）',
+            kind: 'number',
+          },
+          {
+            key: 'sceneChangeIntervalSeconds',
+            label: '画面明显变化/疑似切场景时的加速间隔（秒，默认 6）',
+            kind: 'number',
+            hint: '用 8x8 灰度网格判断画面变化：变化大时下一次观察更快到来（仍受主动发言冷却与每小时上限约束）；静态画面会跳过模型调用。',
           },
           {
             key: 'minSpeakScore',
@@ -53,7 +64,7 @@
           },
           {
             key: 'minSpeakIntervalSeconds',
-            label: '两次主动发言最小间隔（秒，默认 60）',
+            label: '两次主动发言冷却（秒，默认 25）',
             kind: 'number',
           },
           {
@@ -85,26 +96,9 @@
           },
           { section: '语音与记忆' },
           {
-            key: 'voiceEnabled',
-            label: '允许 dsh-tts 朗读回复（默认开）',
-            kind: 'boolean',
-          },
-          {
-            key: 'voiceListen',
-            label: '语音对话监听（麦克风 VAD + ASR，默认关闭）',
-            kind: 'boolean',
-            hint: '开启后说话会唤醒隐藏的语音陪伴会话（windows-companion-voice），回复走 companion_emit → dsh-tts 朗读 + pet-whale 表情。',
-          },
-          {
             key: 'voiceDevice',
             label: '麦克风设备名（留空自动选）',
             kind: 'text',
-          },
-          {
-            key: 'systemAudioListen',
-            label: '听电脑/游戏声音（游戏/视频/电脑播放声，默认关闭）',
-            kind: 'boolean',
-            hint: '跟随主动发言开关：主动发言开启时后台持续采集，配合屏幕观察决定是否开口；主动发言关闭时完全不监听电脑声音（语音唤醒只实时看画面）。声音只作为滚动背景上下文，不再每段触发一次模型。',
           },
           {
             key: 'companionRoot',
@@ -302,7 +296,7 @@
             return react.createElement('div', { style: style.wrap },
               react.createElement('p', { style: style.hint }, '当前宿主没有暴露 settings Remote 域，无法在本页读写配置。可以手动在 profile 的 cordis.patch.yml 追加：'),
               react.createElement('pre', { style: style.hint },
-                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    enabled: true\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 20\n    minSpeakIntervalSeconds: 60\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\'\n    voiceEnabled: true\n    voiceListen: false\n    systemAudioListen: false'))
+                '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    proactiveEnabled: false\n    proactiveIntervalSeconds: 12\n    screenMaxEdge: 1280\n    sceneChangeIntervalSeconds: 6\n    minSpeakScore: 70\n    minSpeakIntervalSeconds: 25\n    maxSpeaksPerHour: 12\n    quietHours: \'00:00-08:00\''))
           }
 
           if (state.phase === 'missing') {

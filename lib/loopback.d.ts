@@ -10,6 +10,8 @@ export interface SystemAudioVadOptions {
     threshold?: number;
     silenceMs?: number;
     maxSegmentMs?: number;
+    /** 每个 100ms PCM 帧的音量（0~1），用于同步观察时的声音能量摘要 */
+    onLevel?: (level: number, at: number) => void;
     /** 切出一段系统声音 wav 时回调 */
     onSegment: (path: string, ms: number) => void;
     onError?: (message: string) => void;

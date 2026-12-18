@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 
 export interface MemoryEntry {
   at: number
-  kind: 'voice' | 'system' | 'emit' | 'proactive' | 'text'
+  kind: 'voice' | 'system' | 'emit' | 'observe' | 'proactive' | 'text'
   process?: string
   title?: string
   scene?: string
@@ -13,6 +13,7 @@ export interface MemoryEntry {
   notable?: string
   line?: string
   mood?: string
+  speakScore?: number
   memory?: string
   transcript?: string
   spoke?: boolean

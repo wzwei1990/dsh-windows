@@ -23,9 +23,10 @@ import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
 import { LiveConfig } from './liveconfig.js'
 import { startMicVad } from './mic.js'
 import { startSystemAudioVad } from './loopback.js'
+import { captureScreenContext, screenChangeScore } from './screen.js'
+import { analyzeObservation, answerVoiceQuestion, type ObservationResult, type ObserverHostLike } from './observer.js'
 import { activeProcessName } from './wininfo.js'
 import {
-  buildProactivePrompt,
   buildVoicePrompt,
   clearTts,
   ensureCompanionAgent,
@@ -36,7 +37,7 @@ import {
   VOICE_SESSION_ID,
   type CompanionHandle,
 } from './companion.js'
-import { canTriggerProactive, processAllowed } from './decision.js'
+import { processAllowed, quietNow } from './decision.js'
 import { MemoryStore, type MemoryEntry } from './memory.js'
 
 export { Config }
@@ -77,7 +78,7 @@ function petEmotion(raw: string | undefined): string | undefined {
 }
 
 export const name = 'dsh-windows'
-export const inject = ['tools', 'agents', 'agentDefaultModel', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'sessionTitle']
+export const inject = ['tools', 'llm', 'attachments', 'agents', 'agentDefaultModel', 'agentPresets', 'sessionPersistence', 'workspaceRegistry', 'sessionTitle']
 
 export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   const initial = resolveConfig(inputConfig ?? {})
@@ -87,13 +88,36 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     ? initial.companionRoot.trim()
     : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
   const memory = new MemoryStore(root)
-  void memory.load()
+  void memory.load().then(() => {
+    // 重启后从共享记忆恢复最近观察时间线（文本，不含截图），让陪看理解有连续性。
+    observationHistory = memory.entries
+      .filter(entry => entry.kind === 'observe')
+      .slice(-8)
+      .map(entry => ({
+        at: entry.at,
+        scene: entry.scene ?? '',
+        activity: entry.activity ?? '',
+        notable: entry.notable ?? '',
+      }))
+  }).catch(() => undefined)
 
   let disposed = false
   let runtimeProactive: boolean | undefined
-  let runtimeVoiceListen: boolean | undefined
-  let runtimeSystemAudio: boolean | undefined
-  let proactiveChecking = false
+  let observing = false
+  let lastObservation: ObservationResult | undefined
+  let lastObserverHash = ''
+  let lastObserverAudioKey = ''
+  let lastScreenGrid: number[] = []
+  let nextObservationAt = 0
+  let observationHistory: Array<{ at: number; scene: string; activity: string; notable: string }> = []
+  let keptFramePath: string | undefined
+  let audioEvents: Array<{ at: number; level: number }> = []
+  let lastAudioLevel = 0
+  let lastAudioPeakAt = 0
+  let lastChangeScore = 0
+  let lastChangeText = ''
+  let lastObserverError = ''
+  let audioLevels: Array<{ at: number; level: number }> = []
   let voiceHandle: CompanionHandle | undefined
   let voiceHandleStarting: Promise<CompanionHandle | undefined> | undefined
   let voiceListener: { stop: () => void } | undefined
@@ -102,7 +126,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let systemAudioRetryAt = 0
   let voiceChain: Promise<void> = Promise.resolve()
   let systemAudioChain: Promise<void> = Promise.resolve()
-  let lastProactiveAt = 0
+  let lastObservationAt = 0
   let lastSpokeAt = 0
   let lastError = ''
   let lastVoiceTranscript = ''
@@ -112,7 +136,6 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastSystemAudioError = ''
   let suppressSystemAudioUntil = 0
   let systemAudioBuffer: Array<{ at: number; text: string }> = []
-  let proactiveAttempts: number[] = []
   let spokeTimes: number[] = []
   const disposers: Array<() => void> = []
 
@@ -121,16 +144,13 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     return cfg.enabled && (runtimeProactive ?? cfg.proactiveEnabled)
   }
   const effectiveVoiceListen = (): boolean => {
-    const cfg = current()
-    return cfg.enabled && (runtimeVoiceListen ?? cfg.voiceListen)
+    // 总开关开启后麦克风语音监听待命（支持语音唤醒/语音提问）；
+    // 主动发言只控制后台“看画面 + 听电脑声音 + 主动搭话”。
+    return current().enabled
   }
   const effectiveSystemAudioListen = (): boolean => {
-    const cfg = current()
-    const allowed = runtimeSystemAudio ?? cfg.systemAudioListen
-    // 听电脑/游戏声音属于后台“环境感知”：只在主动发言开启时持续采集。
-    // 主动发言关闭时，语音唤醒只提供即时画面（CUA），不采瞬时声音——
-    // 几秒的声音片段缺少上下文，对“现在画面里是什么”没什么帮助，还会增加延迟。
-    return cfg.enabled && allowed && effectiveProactive()
+    // 开=一并开启；关=全部静默（不截屏、不听电脑声音、不监听麦克风）。
+    return effectiveProactive()
   }
   const logError = (message: string): void => { lastError = message }
 
@@ -227,6 +247,46 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     return text.length > 1500 ? text.slice(-1500) : text
   }
 
+  const recentAudioEnergy = (windowMs = 15_000): string => {
+    const cutoff = Date.now() - windowMs
+    const values = audioLevels.filter(item => item.at >= cutoff).map(item => item.level)
+    if (values.length === 0) return ''
+    const avg = values.reduce((sum, value) => sum + value, 0) / values.length
+    const peak = Math.max(...values)
+    const mid = Math.floor(values.length / 2)
+    const firstAvg = values.slice(0, Math.max(1, mid)).reduce((sum, value) => sum + value, 0) / Math.max(1, mid)
+    const secondAvg = values.slice(mid).reduce((sum, value) => sum + value, 0) / Math.max(1, values.length - mid)
+    const trend = secondAvg > firstAvg * 1.25 ? '上升' : secondAvg < firstAvg * 0.75 ? '下降' : '平稳'
+    const guesses: string[] = []
+    if (peak > 0.25 && peak > avg * 2.5) guesses.push('有明显音量峰值（可能是音效/音乐爆发）')
+    else if (avg > 0.12) guesses.push('整体较响（可能是持续音乐/战斗音效）')
+    else if (avg < 0.005) guesses.push('很安静')
+    const eventRows = audioEvents
+      .filter(item => item.at >= cutoff)
+      .map(item => '[' + new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false }) + '] 明显音量峰值 ' + item.level.toFixed(2))
+    const eventText = eventRows.length === 0 ? '' : ' / 能量事件：' + eventRows.join(' ')
+    return `平均 ${avg.toFixed(3)} / 峰值 ${peak.toFixed(3)} / 趋势：${trend} / 推测：${guesses.length === 0 ? '平稳' : guesses.join('、')}${eventText}（0~1，仅能量推测；不含音色/情绪/BGM 分类）`
+  }
+
+  const latestObservationSummary = (): string => {
+    if (lastObservation === undefined) return ''
+    const o = lastObservation
+    const time = new Date(o.at).toLocaleTimeString('zh-CN', { hour12: false })
+    const parts = [`[${time}] 画面：${o.scene || '（未描述）'}`, `活动：${o.activity || '（未知）'}`]
+    if (o.notable !== '') parts.push(`注意：${o.notable}`)
+    return parts.join('；')
+  }
+
+  const observationTimelineText = (limit = 5): string => {
+    const rows = observationHistory.slice(-limit)
+    if (rows.length === 0) return ''
+    return rows.map(o => {
+      const time = new Date(o.at).toLocaleTimeString('zh-CN', { hour12: false })
+      const parts = [`[${time}]`, o.scene || '（画面）', o.activity === '' ? '' : '活动：' + o.activity, o.notable === '' ? '' : '注意：' + o.notable]
+      return parts.filter(part => part !== '').join(' ')
+    }).join('\n')
+  }
+
   const preemptHiddenTurn = async (handle: CompanionHandle): Promise<void> => {
     const agent = handle.agent
     try { agent.inbox?.clear?.() } catch { /* 清空排队失败不影响新提问 */ }
@@ -263,16 +323,43 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           line: '',
         }
         void memory.append(voiceEntry)
-        const handle = await ensureVoiceAgent()
-        if (handle === undefined) return
-        await preemptHiddenTurn(handle)
-        await sendCompanionPrompt(handle, buildVoicePrompt({
-          persona: cfg.persona,
-          transcript,
-          memorySummary: memory.summary(8),
-          audioContext: effectiveProactive() ? recentSystemAudioText(15_000) : '',
-        }))
-        lastError = ''
+        let handled = false
+        const screenPath = join(tmpdir(), 'dsh-windows', 'voice-' + Date.now() + '.png')
+        try {
+          const screen = await captureScreenContext(screenPath, cfg.screenMaxEdge)
+          const answer = await answerVoiceQuestion(ctx as unknown as ObserverHostLike, {
+            provider: cfg.companionProvider,
+            model: cfg.companionModel,
+            persona: cfg.persona,
+          }, screen, {
+            question: transcript,
+            audioText: effectiveProactive() ? recentSystemAudioText(15_000) : '',
+            audioEnergy: effectiveProactive() ? recentAudioEnergy(15_000) : '',
+            recentSummary: memory.summary(10),
+            latestObservation: latestObservationSummary(),
+          })
+          lastObserverError = ''
+          if (!answer.delegate && answer.answer.trim() !== '') {
+            await emit({ text: answer.answer, emotion: answer.mood })
+            handled = true
+            lastError = ''
+          }
+        } catch (error) {
+          lastObserverError = '语音快速直答失败：' + (error instanceof Error ? error.message : String(error))
+        }
+        if (!handled) {
+          const handle = await ensureVoiceAgent()
+          if (handle === undefined) return
+          await preemptHiddenTurn(handle)
+          await sendCompanionPrompt(handle, buildVoicePrompt({
+            persona: cfg.persona,
+            transcript,
+            memorySummary: memory.summary(8),
+            audioContext: effectiveProactive() ? recentSystemAudioText(15_000) : '',
+            observationSummary: latestObservationSummary(),
+          }))
+          lastError = ''
+        }
       } catch (error) {
         if (!disposed) logError('语音处理失败：' + (error instanceof Error ? error.message : String(error)))
       } finally {
@@ -340,6 +427,17 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     let active: { stop: () => void } | undefined
     const listener = startSystemAudioVad({
       onSegment: (path, ms) => handleSystemAudioSegment(path, ms),
+      onLevel: (level, at) => {
+        audioLevels.push({ at, level })
+        if (level > 0.2 && level > lastAudioLevel * 2.2 && at - lastAudioPeakAt > 2000) {
+          audioEvents.push({ at, level })
+          lastAudioPeakAt = at
+          while (audioEvents.length > 0 && audioEvents[0]!.at < at - 30_000) audioEvents.shift()
+        }
+        lastAudioLevel = level
+        const cutoff = at - 30_000
+        while (audioLevels.length > 0 && audioLevels[0]!.at < cutoff) audioLevels.shift()
+      },
       log: message => { lastSystemAudioError = message },
       onError: message => {
         lastSystemAudioError = message
@@ -390,47 +488,179 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     if (voiceListener === undefined) startVoiceListener(device)
   }
 
-  const tickProactive = async (): Promise<void> => {
-    if (disposed || proactiveChecking) return
+  interface ObservationRunResult {
+    ok: boolean
+    skipped?: string
+    message?: string
+    spoke?: boolean
+    changeScore?: number
+    changeText?: string
+    observation?: {
+      at: number
+      process: string
+      title: string
+      scene: string
+      activity: string
+      notable: string
+      speakScore: number
+      line: string
+      mood: string
+      audioText: string
+      audioEnergy: string
+    }
+  }
+
+  const runObservation = async (force: boolean): Promise<ObservationRunResult> => {
+    if (disposed) return { ok: false, message: '插件已卸载' }
+    if (observing) return { ok: false, message: '正在观察中，请稍候' }
     const cfg = current()
-    if (!cfg.enabled || !effectiveProactive()) return
+    if (!cfg.enabled) return { ok: false, message: '插件总开关已关闭（enabled=false）' }
+    if (!force && !effectiveProactive()) return { ok: false, skipped: 'proactive-off' }
     const now = Date.now()
-    const gate = canTriggerProactive(
-      { lastSpokeAt, lastAttemptAt: lastProactiveAt, speakTimes: spokeTimes, attempts: proactiveAttempts },
-      {
-        proactiveEnabled: true,
-        minSpeakIntervalSeconds: Math.max(clamp(cfg.proactiveIntervalSeconds, 5, 300), clamp(cfg.minSpeakIntervalSeconds, 10, 3600)),
-        maxSpeaksPerHour: cfg.maxSpeaksPerHour,
-        quietHours: cfg.quietHours,
-        allowProcesses: cfg.allowProcesses,
-        blockedProcesses: cfg.blockedProcesses,
-      },
-      now,
-      '',
-    )
-    if (!gate.allowed) return
-    lastProactiveAt = now
-    proactiveChecking = true
+    const intervalMs = clamp(cfg.proactiveIntervalSeconds, 5, 300) * 1000
+    if (!force && now < nextObservationAt) return { ok: false, skipped: 'interval' }
+    nextObservationAt = now + intervalMs
+    if (!force && quietNow(cfg.quietHours, new Date(now))) return { ok: false, skipped: 'quiet-hours' }
+    // 正在朗读/刚朗读完时不采样，避免把 TTS 声音和桌宠动画当成陪看现场（手动测试除外）。
+    if (!force && Date.now() < suppressSystemAudioUntil) return { ok: false, skipped: 'speaking' }
+    lastObservationAt = now
+    observing = true
+    let pendingFramePath: string | undefined
     try {
       const processName = await activeProcessName()
-      if (!processAllowed(processName, cfg.allowProcesses, cfg.blockedProcesses)) return
-      proactiveAttempts = proactiveAttempts.filter(at => now - at < 60 * 60 * 1000)
-      proactiveAttempts.push(now)
-      const handle = await ensureVoiceAgent()
-      if (handle === undefined) return
-      if (handle.agent.status === 'running') return
-      if (Date.now() - lastVoiceAt < 4000) return
-      await sendCompanionPrompt(handle, buildProactivePrompt({
-        persona: cfg.persona,
-        memorySummary: memory.summary(8),
-        audioContext: recentSystemAudioText(20_000),
-      }))
+      if (!processAllowed(processName, cfg.allowProcesses, cfg.blockedProcesses)) {
+        return { ok: false, message: '当前前台进程被进程规则禁止观察（' + (processName || '未知') + '）' }
+      }
+      pendingFramePath = join(tmpdir(), 'dsh-windows', 'screen-' + now + '.png')
+      const screen = await captureScreenContext(pendingFramePath, cfg.screenMaxEdge)
+      const hasPrevGrid = lastScreenGrid.length === 64 && screen.grid.length === 64
+      const changeScore = hasPrevGrid ? screenChangeScore(lastScreenGrid, screen.grid) : 1
+      lastChangeScore = changeScore
+      const audioText = recentSystemAudioText(12_000)
+      const audioEnergy = recentAudioEnergy(15_000)
+      const audioKey = audioText + '\n' + audioEnergy
+      const screenStatic = screen.hash === lastObserverHash || (hasPrevGrid && changeScore < 0.01)
+      if (!force && lastObservation !== undefined && screenStatic && audioKey === lastObserverAudioKey) {
+        // 画面基本没变且声音没有新内容：跳过这次模型调用，省延迟和费用。
+        lastScreenGrid = screen.grid.slice()
+        await unlink(screen.path).catch(() => undefined)
+        pendingFramePath = undefined
+        lastChangeText = hasPrevGrid ? `几乎无变化（score=${changeScore}，跳过模型）` : '首次观察（跳过）'
+        return { ok: true, skipped: 'static', changeScore }
+      }
+      const sceneMs = clamp(cfg.sceneChangeIntervalSeconds, 5, 300) * 1000
+      if (hasPrevGrid && changeScore >= 0.12 && sceneMs < intervalMs) {
+        // 画面明显变化/疑似切场景：下一次观察提前，更贴近陪看节奏（仍受开口冷却/每小时上限约束）。
+        nextObservationAt = now + sceneMs
+      }
+      const changeText = !hasPrevGrid
+        ? '首次观察（无上次网格）'
+        : changeScore >= 0.12
+          ? `明显变化（score=${changeScore}，可能切场景/镜头切换）`
+          : changeScore >= 0.02
+            ? `轻微变化（score=${changeScore}）`
+            : `几乎无变化（score=${changeScore}）`
+      lastChangeText = changeText
+      const host = ctx as unknown as ObserverHostLike
+      const modelConfig = { provider: cfg.companionProvider, model: cfg.companionModel, persona: cfg.persona }
+      const analysisOptions = {
+        audioText,
+        audioEnergy,
+        recentSummary: memory.summary(10),
+        screenChange: changeText,
+        recentObservations: observationTimelineText(5),
+        deleteScreen: false,
+        now: new Date(now),
+      }
+      let observation: ObservationResult
+      try {
+        observation = await analyzeObservation(host, modelConfig, screen, {
+          ...analysisOptions,
+          previousFramePath: keptFramePath,
+        })
+      } catch (firstError) {
+        if (keptFramePath === undefined) throw firstError
+        // 兼容不支持多图输入的模型：双帧失败时自动退回单帧再试一次。
+        lastObserverError = '双帧观察失败，回退单帧：' + (firstError instanceof Error ? firstError.message : String(firstError))
+        observation = await analyzeObservation(host, modelConfig, screen, analysisOptions)
+      }
+      const oldFramePath = keptFramePath
+      keptFramePath = screen.path
+      pendingFramePath = undefined
+      if (oldFramePath !== undefined && oldFramePath !== keptFramePath) await unlink(oldFramePath).catch(() => undefined)
+      lastObservation = observation
+      lastObserverHash = screen.hash
+      lastObserverAudioKey = audioKey
+      lastScreenGrid = screen.grid.slice()
+      observationHistory.push({ at: observation.at, scene: observation.scene, activity: observation.activity, notable: observation.notable })
+      while (observationHistory.length > 8) observationHistory.shift()
+      lastObserverError = ''
+      // 是否开口：评分阈值 + 冷却 + 每小时上限（采样频率与开口频率解耦）。
+      let spoke = false
+      const score = Math.max(0, Math.min(100, cfg.minSpeakScore))
+      const cooldownMs = clamp(cfg.minSpeakIntervalSeconds, 10, 3600) * 1000
+      spokeTimes = spokeTimes.filter(at => Date.now() - at < 60 * 60 * 1000)
+      if (
+        observation.speakScore >= score
+        && observation.line.trim() !== ''
+        && Date.now() - lastSpokeAt >= cooldownMs
+        && spokeTimes.length < Math.max(1, cfg.maxSpeaksPerHour)
+      ) {
+        const result = await emit({ text: observation.line, emotion: observation.mood })
+        spoke = result.spoke
+      }
+      const entry: MemoryEntry = {
+        at: observation.at,
+        kind: 'observe',
+        process: observation.process,
+        title: observation.title,
+        scene: observation.scene,
+        activity: observation.activity,
+        notable: observation.notable,
+        line: spoke ? observation.line : '',
+        mood: observation.mood,
+        speakScore: observation.speakScore,
+        spoke,
+      }
+      if (!spoke && observation.line !== '') {
+        entry.notable = [entry.notable, '（想说的话：' + observation.line + '，未说）'].filter(Boolean).join(' / ')
+      }
+      await memory.append(entry)
       lastError = ''
+      return {
+        ok: true,
+        spoke,
+        changeScore,
+        changeText,
+        observation: {
+          at: observation.at,
+          process: observation.process,
+          title: observation.title,
+          scene: observation.scene,
+          activity: observation.activity,
+          notable: observation.notable,
+          speakScore: observation.speakScore,
+          line: observation.line,
+          mood: observation.mood,
+          audioText,
+          audioEnergy,
+        },
+      }
     } catch (error) {
-      if (!disposed) logError('主动陪伴触发失败：' + (error instanceof Error ? error.message : String(error)))
+      const message = '快速陪看失败：' + (error instanceof Error ? error.message : String(error))
+      if (!disposed) {
+        lastObserverError = message
+        logError(message)
+      }
+      return { ok: false, message }
     } finally {
-      proactiveChecking = false
+      if (pendingFramePath !== undefined) await unlink(pendingFramePath).catch(() => undefined)
+      observing = false
     }
+  }
+
+  const tickProactive = async (): Promise<void> => {
+    await runObservation(false)
   }
 
   const status = () => {
@@ -442,12 +672,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       proactiveOverride: runtimeProactive ?? null,
       proactiveEffective: effectiveProactive(),
       voiceEnabled: cfg.voiceEnabled,
-      voiceListen: cfg.voiceListen,
-      voiceListenOverride: runtimeVoiceListen ?? null,
-      voiceListenEffective: effectiveVoiceListen(),
       voiceListening: voiceListener !== undefined,
-      systemAudioListen: cfg.systemAudioListen,
-      systemAudioOverride: runtimeSystemAudio ?? null,
       systemAudioEffective: effectiveSystemAudioListen(),
       systemAudioListening: systemAudioListener !== undefined,
       systemAudioRecentEntries: systemAudioBuffer.length,
@@ -460,13 +685,35 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         cwd: voiceHandle?.cwd ?? null,
         workspace: voiceHandle?.workspace ?? null,
       },
-      lastProactiveAt: lastProactiveAt === 0 ? null : lastProactiveAt,
+      lastProactiveAt: lastObservationAt === 0 ? null : lastObservationAt,
       lastSpokeAt: lastSpokeAt === 0 ? null : lastSpokeAt,
       lastVoiceAt: lastVoiceAt === 0 ? null : lastVoiceAt,
       lastVoiceTranscript: lastVoiceTranscript === '' ? null : lastVoiceTranscript,
       lastSystemAudioAt: lastSystemAudioAt === 0 ? null : lastSystemAudioAt,
       lastSystemAudioTranscript: lastSystemAudioTranscript === '' ? null : lastSystemAudioTranscript,
       lastSystemAudioError: lastSystemAudioError === '' ? null : lastSystemAudioError,
+      observing,
+      hasKeptFrame: keptFramePath !== undefined,
+      observer: {
+        intervalSeconds: clamp(cfg.proactiveIntervalSeconds, 5, 300),
+        sceneChangeIntervalSeconds: clamp(cfg.sceneChangeIntervalSeconds, 5, 300),
+        lastChangeScore: lastChangeScore,
+        lastChangeText: lastChangeText === '' ? null : lastChangeText,
+        nextObservationAt: nextObservationAt === 0 ? null : nextObservationAt,
+      },
+      lastObserverError: lastObserverError === '' ? null : lastObserverError,
+      lastObservation: lastObservation === undefined ? null : {
+        at: lastObservation.at,
+        process: lastObservation.process,
+        title: lastObservation.title,
+        scene: lastObservation.scene,
+        activity: lastObservation.activity,
+        notable: lastObservation.notable,
+        speakScore: lastObservation.speakScore,
+        mood: lastObservation.mood,
+        width: lastObservation.width,
+        height: lastObservation.height,
+      },
       lastError: lastError === '' ? null : lastError,
     }
   }
@@ -510,56 +757,6 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }))
 
   register(defineTool({
-    name: 'companion_voice',
-    description: '控制语音对话监听（麦克风 VAD → dsh-tts ASR → 隐藏语音陪伴会话）。action=start 开始监听，stop 停止，status 查看状态。持久开关在设置页的 voiceListen。',
-    parameters: {
-      action: { type: 'string', required: true, description: 'start / stop / status' },
-    },
-    output: textOutput(),
-    isConcurrencySafe: () => false,
-    execute: async (args) => {
-      const input = args as { action: string }
-      const action = String(input.action ?? '').trim().toLowerCase()
-      if (action === 'start') runtimeVoiceListen = true
-      else if (action === 'stop') runtimeVoiceListen = false
-      else if (action !== 'status') return 'action 必须是 start / stop / status'
-      reconcileVoiceListener()
-      return JSON.stringify({
-        voiceListenEffective: effectiveVoiceListen(),
-        voiceListening: voiceListener !== undefined,
-        voiceListen: current().voiceListen,
-        voiceListenOverride: runtimeVoiceListen ?? null,
-        lastError: lastError === '' ? null : lastError,
-      }, null, 2)
-    },
-  }))
-
-  register(defineTool({
-    name: 'companion_system_audio',
-    description: '控制“听电脑/游戏声音”通道（WASAPI loopback）。声音只在主动发言开启时持续采集；主动发言关闭时不采集（语音唤醒只实时看画面）；采集内容进入滚动上下文，不会每段声音触发一次回复。action=start 开始，stop 停止，status 查看状态。持久开关在设置页的 systemAudioListen。',
-    parameters: {
-      action: { type: 'string', required: true, description: 'start / stop / status' },
-    },
-    output: textOutput(),
-    isConcurrencySafe: () => false,
-    execute: async (args) => {
-      const input = args as { action: string }
-      const action = String(input.action ?? '').trim().toLowerCase()
-      if (action === 'start') runtimeSystemAudio = true
-      else if (action === 'stop') runtimeSystemAudio = false
-      else if (action !== 'status') return 'action 必须是 start / stop / status'
-      reconcileSystemAudioListener()
-      return JSON.stringify({
-        systemAudioEffective: effectiveSystemAudioListen(),
-        systemAudioListening: systemAudioListener !== undefined,
-        systemAudioListen: current().systemAudioListen,
-        systemAudioOverride: runtimeSystemAudio ?? null,
-        lastError: lastSystemAudioError === '' ? null : lastSystemAudioError,
-      }, null, 2)
-    },
-  }))
-
-  register(defineTool({
     name: 'companion_status',
     description: '查看桌面陪伴状态：主动发言是否开启、语音监听、隐藏语音会话、dsh-tts/ASR 是否可用、最近语音/发言与错误。',
     parameters: {},
@@ -586,8 +783,17 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }))
 
   register(defineTool({
+    name: 'companion_observe',
+    description: '立即手动执行一次快速陪看观察（用于测试/验收，不改后台间隔）：截当前主屏一帧（含上一帧对比）+ 最近声音文字/能量 → 快速多模态模型 → 返回 JSON（scene/activity/notable/speakScore/line/spoke/changeScore 等）；满足阈值/冷却/上限时会实际调用 companion_emit 发声。需要插件 enabled 且当前前台进程不被进程规则禁止。',
+    parameters: {},
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async () => JSON.stringify(await runObservation(true), null, 2),
+  }))
+
+  register(defineTool({
     name: 'companion_set_proactive',
-    description: '本次运行临时开关主动发言（默认关闭）。开启后会在后台按间隔唤醒隐藏陪伴会话去用 CUA 看屏幕，值得才开口；关闭后保持静止。持久化请到设置页改“主动发言”并保存。',
+    description: '本次运行临时开关「主动发言」（插件总开关关闭时无效）。开=后台陪看：截屏+听电脑声音+值得时主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话。持久化请到设置页改“主动发言”并保存。',
     parameters: {
       enabled: { type: 'boolean', required: true, description: 'true=开启主动发言，false=关闭（默认关闭）' },
     },
@@ -600,6 +806,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       return [
         '主动发言临时开关：' + (runtimeProactive ? '开' : '关'),
         '当前生效：' + (effectiveProactive() ? '开' : '关') + (cfg.enabled ? '' : '（插件总开关 enabled=false）'),
+        '语音唤醒监听：' + (effectiveVoiceListen() ? '待命' : '关（插件总开关关闭）'),
         '持久化请到设置页改“主动发言”后保存。',
       ].join('\n')
     },
@@ -621,6 +828,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     clearInterval(housekeeping)
     stopVoiceListener()
     stopSystemAudioListener()
+    if (keptFramePath !== undefined) {
+      void unlink(keptFramePath).catch(() => undefined)
+      keptFramePath = undefined
+    }
     if (voiceHandle?.dispose !== undefined) void voiceHandle.dispose().catch(() => undefined)
     voiceHandle = undefined
     for (const dispose of disposers.splice(0)) {

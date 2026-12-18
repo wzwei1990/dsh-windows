@@ -233,6 +233,8 @@ export interface SystemAudioVadOptions {
   threshold?: number
   silenceMs?: number
   maxSegmentMs?: number
+  /** 每个 100ms PCM 帧的音量（0~1），用于同步观察时的声音能量摘要 */
+  onLevel?: (level: number, at: number) => void
   /** 切出一段系统声音 wav 时回调 */
   onSegment: (path: string, ms: number) => void
   onError?: (message: string) => void
@@ -265,6 +267,7 @@ export function startSystemAudioVad(options: SystemAudioVadOptions): { stop: () 
 
   const handleFrame = (frame: Buffer): void => {
     const level = rms16le(frame)
+    try { options.onLevel?.(level, Date.now()) } catch { /* 忽略回调异常 */ }
     const result = vadStep(vad, level, FRAME_MS, {
       threshold: options.threshold ?? 0.02,
       silenceMs: options.silenceMs ?? 1200,

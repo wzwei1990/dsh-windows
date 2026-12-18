@@ -13,6 +13,10 @@ export interface Config {
     proactiveEnabled: boolean;
     /** 开启主动发言后的后台观察间隔（秒）。 */
     proactiveIntervalSeconds: number;
+    /** 快速观察截图的缩放最长边（像素）。 */
+    screenMaxEdge: number;
+    /** 检测到画面明显变化/切场景时，下一次快速观察的最短间隔（秒；>= proactiveInterval 时等同不加速）。 */
+    sceneChangeIntervalSeconds: number;
     /** 主动发言的最低评分（0-100）。 */
     minSpeakScore: number;
     /** 两次主动发言的最小间隔（秒）。 */
@@ -33,12 +37,8 @@ export interface Config {
     persona: string;
     /** 是否允许朗读回复（dsh-tts）。 */
     voiceEnabled: boolean;
-    /** 语音对话监听（麦克风 VAD，默认关闭；开启后说话会进入语音陪伴会话）。 */
-    voiceListen: boolean;
     /** 麦克风设备名（留空自动选）。 */
     voiceDevice: string;
-    /** 系统音频回环监听（游戏/视频/电脑播放声，独立于麦克风；默认关闭）。 */
-    systemAudioListen: boolean;
     /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
     companionRoot: string;
     /** 语音陪伴会话挂载到哪个 DSH 工作区（按标题查找；不存在时在该目录创建）。 */
@@ -59,11 +59,11 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
-    voiceListen: z<boolean, boolean, "volatile-defined">;
     voiceDevice: z<string, string, "volatile-defined">;
-    systemAudioListen: z<boolean, boolean, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
     companionWorkspace: z<string, string, "volatile-defined">;
+    screenMaxEdge: z<number, number, "volatile-defined">;
+    sceneChangeIntervalSeconds: z<number, number, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     enabled: z<boolean, boolean, "volatile-defined">;
     proactiveEnabled: z<boolean, boolean, "volatile-defined">;
@@ -78,11 +78,11 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
-    voiceListen: z<boolean, boolean, "volatile-defined">;
     voiceDevice: z<string, string, "volatile-defined">;
-    systemAudioListen: z<boolean, boolean, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
     companionWorkspace: z<string, string, "volatile-defined">;
+    screenMaxEdge: z<number, number, "volatile-defined">;
+    sceneChangeIntervalSeconds: z<number, number, "volatile-defined">;
 }>>, "plain">;
 /** 合并宿主传入的配置（兼容 volatile 引用、旧配置缺字段和 YAML 字符串值）。 */
 export declare function resolveConfig(input: unknown): Config;

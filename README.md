@@ -15,7 +15,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 
 ## 组件分工
 
-- **dsh-windows**：主动发言闸门（默认关闭，= 后台“看画面 + 听电脑声音”的总开关）、语音唤醒监听（默认关闭）、滚动声音上下文、语音提问优先打断旧轮次、`companion_emit` 桥接、共享事件记忆、配置热读取。
+- **dsh-windows**：**快速陪看观察层**（主动发言开启时：定时截屏 + 同刻滚动声音摘要/音量能量与趋势 → 快速多模态模型 → 值得才 `companion_emit`；静态画面跳过模型调用）、**语音快速直答**（实时截图 + 声音上下文直接问快速多模态模型；操作/复杂任务 delegate 给隐藏 CUA 会话）、滚动声音上下文、共享事件记忆、配置热读取。
 - **CUA**：隐藏陪伴会话中的眼睛和手（看屏幕、读窗口/界面、按需操作应用）。
 - **dsh-tts**：`dshTts` 服务提供朗读、识别、清空播放队列（用户开口时打断）。
 - **pet-whale**：`pet_react` 工具提供表情/动作；`dsh-tts` 朗读时自带 `dsh:speaking` 联动。
@@ -26,30 +26,28 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | --- | --- |
 | `companion_emit` | 把台词交给 `dsh-tts` 朗读 + 按 emotion 触发 `pet_react`，并写入共享记忆。隐藏语音会话回复必须调用；文字会话需要出声/表情时也可调用。 |
 | `companion_recent` | 读取共享陪伴记忆摘要（默认最近 8 条），用于回看语音会话/之前发生过什么。 |
-| `companion_voice` | 控制语音对话监听：`start` / `stop` / `status`（临时开关；持久开关是设置里的 `voiceListen`）。 |
-| `companion_system_audio` | 控制“听电脑/游戏声音”通道：`start` / `stop` / `status`（临时开关；持久开关是设置里的 `systemAudioListen`；是否持续采集受主动发言开关控制）。 |
 | `companion_status` | 查看主动发言、语音监听、隐藏会话、dsh-tts/ASR 可用性、最近发言/语音和错误。 |
-| `companion_set_proactive` | 本次运行临时开关主动发言（默认关）；持久化在设置页。 |
+| `companion_observe` | 手动立即执行一次快速陪看观察（测试用，不改后台间隔）：返回 JSON（scene/activity/notable/speakScore/line/spoke/changeScore），满足评分/冷却/上限会实际 `companion_emit` 发声。 |
+| `companion_set_proactive` | 本次运行临时开关「主动发言」（插件总开关关闭时无效）：开=后台陪看/听电脑声音/主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话；持久化在设置页。 |
 
 ## 配置（设置 → 插件 → 插件配置 → 桌面陪伴）
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `enabled` | `true` | 插件总开关 |
-| `proactiveEnabled` | `false` | **主动发言，默认关闭**；后台感知总开关：关闭时不定期看屏幕、不听电脑声音、不主动触发隐藏会话；语音唤醒仍可实时看画面（CUA），但不采瞬时声音 |
-| `proactiveIntervalSeconds` | `20` | 主动检查最小间隔（秒，5~300） |
-| `minSpeakScore` | `70` | 保留的评分字段（新编排下面向旧配置的兼容项） |
-| `minSpeakIntervalSeconds` | `60` | 两次主动触发/发言冷却（秒） |
+| `enabled` | `true` | **插件总开关**：关=完全静默（停止截屏、停止听电脑/游戏声音、停止麦克风监听、不主动说话；`companion_emit` 也不执行） |
+| `proactiveEnabled` | `false` | **主动发言开关**（仅在总开关开启时生效）：开=后台截屏 + 听电脑/游戏声音 + 主动搭话；关=不后台截屏、不听电脑声音、不主动说话，但保留**语音唤醒提问**（你说话时实时看当前画面回答） |
+| `proactiveIntervalSeconds` | `12` | 快速陪看采样间隔（秒，5~300）：截屏 + 声音摘要一起送快速模型 |
+| `screenMaxEdge` | `1280` | 观察截图缩放最长边（像素，640~1920） |
+| `sceneChangeIntervalSeconds` | `6` | 画面明显变化/疑似切场景时下一次观察的加速间隔（秒，5~300；不小于 `proactiveIntervalSeconds` 时等同关闭加速） |
+| `minSpeakScore` | `70` | 主动开口最低评分（0~100） |
+| `minSpeakIntervalSeconds` | `25` | 两次主动发言冷却（秒，10~3600）；采样与开口频率解耦 |
 | `maxSpeaksPerHour` | `12` | 每小时最多触发主动检查次数 |
 | `quietHours` | `00:00-08:00` | 静默时段 |
 | `allowProcesses` | 空 | 允许主动检查的前台进程白名单（留空=不限） |
 | `blockedProcesses` | 密码管理器等 | 禁止观察/主动检查的进程黑名单 |
 | `companionProvider` / `companionModel` | 空 | 隐藏语音陪伴会话的模型；留空跟随 DSH 默认模型 |
 | `persona` | 内置 | 陪伴人设 |
-| `voiceEnabled` | `true` | 允许朗读 |
-| `voiceListen` | `false` | **语音对话监听，默认关闭**；开启后麦克风 VAD → ASR → 唤醒隐藏 voice 会话 |
 | `voiceDevice` | 空 | 麦克风设备名（留空自动选） |
-| `systemAudioListen` | `false` | **听电脑/游戏声音，默认关闭**：WASAPI loopback 采默认播放设备；只在主动发言开时持续采集，主动发言关时不采集。声音只进滚动上下文，不按段触发模型 |
 | `companionRoot` | 空 | 共享记忆/隐藏会话工作目录（留空=`~/.dsh/dsh-windows`） |
 | `companionWorkspace` | `电脑陪伴` | 语音会话挂载到哪个工作区标题；已有同名工作区时沿用其目录（保证 attachSession 的 cwd 校验通过），没有则在该目录创建 |
 
@@ -59,28 +57,43 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 
 ### 主动发言开启时
 
-每秒协调器只做轻量计时；通过间隔、静默时段、进程白名单/黑名单、冷却，并且隐藏会话当前空闲（不排队）时，才给隐藏 voice 会话发一条“主动检查” prompt（附带最近 20 秒滚动声音摘要，每行带时间戳）：
+每秒协调器只做轻量计时；到 `proactiveIntervalSeconds`（默认 12 秒）且通过静默时段/进程规则、不在朗读时，走**快速陪看回路**：
 
-1. 隐藏会话用 **CUA** 实时看当前屏幕（插件不截屏、不调用视觉模型）；
-2. 正在看视频/玩游戏时可对关键情节给一句很短的搭话/吐槽；不值得开口则保持安静，不调用 `companion_emit`；
-3. 值得开口：调用 `companion_emit` → 插件朗读（`dsh-tts`）+ 表情（`pet-whale`）+ 写入记忆。
+1. 截主屏一帧（只读感知，PowerShell → PNG 临时文件；同时算 8×8 灰度网格），取**同一时刻截止**的最近 12 秒系统声音 ASR 文字摘要 + 最近 15 秒音量能量（平均/峰值/趋势/能量推测：明显峰值可能音效爆发、整体较响可能持续音乐/战斗音效、很安静），并附带近 15 秒**带时间戳的音量峰值事件**（明显音量峰值，用于对齐画面变化/音效）；
+2. 快照包含**上一帧 + 当前帧**（首次只有当前帧）：上一帧只保留在临时目录供下一轮对比，用完/替换/插件卸载即删，不写共享记忆；画面帧（image attachment）+ 声音文字/能量/事件 + 与上次观察的**画面变化程度**（网格平均差：明显变化/轻微/几乎无）+ 最近几次快速观察时间线 + 最近 10 条记忆作为**同一组同步快照**发给快速多模态模型（不创建隐藏会话、不走 CUA 工具循环，一次模型调用出 JSON：scene/activity/notable/speakScore/line/mood/memory）；模型可对比两帧识别动作/镜头切换/文字弹窗变化；
+3. 画面哈希一致或网格几乎无变化（changeScore < 0.01）且声音文字/能量没有新增时跳过这次模型调用（静态画面省延迟/费用）；发现画面明显变化（changeScore ≥ 0.12，疑似切场景/镜头切换）时，下一次观察可提前到 `sceneChangeIntervalSeconds`（默认 6 秒，仍受开口冷却/每小时上限约束）；只有 `speakScore >= minSpeakScore`、有台词、过了 `minSpeakIntervalSeconds` 冷却、未超过每小时上限，才调用 `companion_emit` → dsh-tts 朗读 + pet-whale 表情；
+4. 观察结果（含未说出口的台词）追加到共享记忆 `observe` 事件，供语音问答/后续观察参考；
+5. **单飞不排队**：`observing` 为 true 时直接跳过本轮采样，旧的观察不会被排队补打；采样间隔与开口冷却分开，采样可以更勤，开口保持克制。
+6. 多图兼容：双帧（上一帧+当前帧）调用失败时自动退回单帧再试一次（`lastObserverError` 会记录回退原因）。
 
-### 主动发言关闭时（默认）
+### 插件总开关关闭时
 
-- 不做任何后台触发；不持续听电脑声音；不创建隐藏会话；看屏幕由主 Agent 在用户提问时用 DSH CUA 完成。
-- 语音监听独立由 `voiceListen`（默认关闭）控制。
+- **完全静默**：停止定时截屏、停止系统音频回环、停止麦克风语音监听、不创建/唤醒隐藏陪伴会话、不主动说话；`companion_emit` 不朗读/不写记忆。
+- 主 Agent 在当前文字会话里直接调 DSH CUA 看屏幕/操作不受影响。
 
-### 语音对话开启时
+### 总开关开启、主动发言关闭时（默认）
+
+- 不后台定时截屏、不持续听电脑/游戏声音、不主动搭话、不创建隐藏会话；
+- **语音唤醒仍可用**：麦克风 VAD 监听见总开关开启就待命；你说话时立刻截当前屏幕一帧，经快速多模态模型回答并朗读（此时没有持续的电脑声音上下文），要求操作电脑/复杂任务再回退隐藏 CUA 会话。
+
+### 总开关开启、主动发言开启时
+
+- 自动同时启用：后台陪看截屏 + 系统声音回环 + 麦克风语音监听 + 主动搭话；
+- 语音对话：
 
 - 持续麦克风 VAD 切句；用户开始说话时清空 dsh-tts 播放队列（打断）；
 - 每句 wav 调 `dshTts.transcribe` 识别并写入共享记忆；
+- **语音快速直答（默认）**：转写后立刻截当前屏幕一帧，连同最近 15 秒声音文字、音量能量与趋势、最近一次快速观察、最近 10 条共享记忆 → 快速多模态模型一次调用输出 `{answer, mood, delegate}`：
+  * `delegate=false`：直接 `companion_emit` 回答，延迟主要是截屏 + 一次模型调用（无 CUA 工具循环）；
+  * `delegate=true` 或快速直答失败：回退到隐藏 CUA 会话 `windows-companion-voice`，走实时 CUA/工具处理操作与复杂任务；
+  * 普通语音聊天不再往隐藏会话追加轮次；语音转写记入 `voice` 记忆，回答记入 `emit` 记忆，供后续上下文使用。
 - **语音提问优先级最高**：发送给隐藏会话前先清空排队消息；若旧轮次（上一句语音或主动检查）还在运行，用 `agent.cancel({kind:'user'})` 打断并等它收敛，再发送新问题，避免排在旧任务后面；
-- 主动发言开着时 prompt 附带最近 15 秒滚动声音摘要（每行带时间戳）；主动发言关着时没有声音上下文（瞬时声音片段缺少上下文、价值不大，还会增加延迟）；无论哪种模式都明确要求：问到“当前画面/现在在干嘛”时必须先用 CUA 看**此刻**的屏幕，不能只凭旧记忆或旧声音摘要；
+- 回退隐藏会话时 prompt 附带最近 15 秒滚动声音摘要（每行带时间戳）以及**最近一次快速陪看观察**（画面/活动/注意点，明确标注可能稍旧）；无论哪种模式都明确要求：问到“当前画面/现在在干嘛”时必须先用 CUA 看**此刻**的屏幕，不能只凭旧记忆/旧声音摘要/旧观察；
 - 画面与声音在同一轮一起给到模型：声音是 prompt 里的文字摘要（不是原始音频），画面是模型调用 CUA 后作为工具结果进入上下文的实时截图/界面；两者**不是严格同步录制**——画面通常比声音摘要晚几秒，prompt 会写明当前时间，并要求画面与声音不一致时以实时屏幕为准、不确定不要编造；
 - 画面时间：CUA 返回的图像本身不带时间戳；prompt 要求模型看完屏幕后调用 `companion_now` 记录“画面观察时间”（工具调用时刻，返回本地日期时间），回答里可标注；声音摘要每行时间则是各段转写时间；
 - 隐藏会话用 CUA 看屏幕/操作，并调用 `companion_emit` 说出回复。
 
-### 系统音频回环开启时
+### 主动发言开启时的系统音频回环（自动一起开启）
 
 - 独立通道：不依赖 Stereo Mix/虚拟声卡，插件内嵌 C# WASAPI loopback 助手（首次启用时用系统自带 csc.exe 编译到临时目录缓存），从默认播放设备采集声音；
 - 输出 16k 单声道 PCM → VAD 切段（最长 12 秒强制切段，避免持续音乐/游戏声永远不断句）；
@@ -97,3 +110,21 @@ npm test
 ```
 
 需要 Windows 10/11、PowerShell 5.1+、ffmpeg（语音监听）。
+
+### 本地可测入口
+
+- `companion_status`：看 `observer.intervalSeconds / sceneChangeIntervalSeconds / lastChangeScore / lastChangeText / nextObservationAt / hasKeptFrame / lastObserverError` 与最近观察结果；
+- `companion_observe`：不用等后台 12 秒，手动立即跑一轮「截屏（含上一帧）+ 声音摘要 → 快速模型 → 可能发声」，返回完整 JSON 便于验收；
+- 设置页只有两个布尔开关：**插件总开关** 与 **主动发言**；
+- 总开关关 → 全部静默；总开关开 + 主动发言关 → 仅语音唤醒/语音问答可用；总开关开 + 主动发言开 → 后台陪看截屏 + 系统声音回环 + 语音监听 + 主动搭话全开；
+- `companion_set_proactive({enabled:true/false})` 只切「主动发言」，不会绕过总开关。
+
+## 架构参考（开源思路）
+
+- [Open-LLM-VTuber](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber)：实时语音对话、语音打断（只在真正打断时发 interrupt）、主动发言；重型会话与轻量语音回路分离。
+- [Pipecat Interruptions](https://docs.pipecat.ai/pipecat/fundamentals/interruptions)：turn 开始策略统一触发 InterruptionFrame，取消在途 LLM/TTS；不是每个音频片段起一轮回复。
+- [LiveKit Agents turn-taking](https://docs.livekit.io/agents/logic/turns/tuning.md)：endpointing 窗口、打断阈值、预生成在最终转写变化时取消、最短连续发言间隔。
+- [AIRI core-agent](https://github.com/moeru-ai/airi)：事件驱动语音活动信号 + 规则（speech activity / pause / end judgement）+ 发送队列与 VoiceController 协调。
+- [Screenpipe](https://docs.screenpipe.com/meeting-transcription)：系统音频/麦克风分路采集与长时转写落地。
+
+当前实现的是第一 + 第二阶段大部分：**快速陪看回路（上一帧+当前帧 + 声音文字/能量/能量事件 → 快速模型 → 短评）+ 8×8 画面变化检测（静态跳过、明显变化加速）+ 观察时间线 + 语音快速多模态直答（delegate 给重型 CUA 会话做操作）**。后续计划：声音原始片段/情绪/BGM 分类（当前是 ASR 文字 + 能量/趋势/能量推测/峰值事件）、更细的场景变化触发。

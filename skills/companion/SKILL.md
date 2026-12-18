@@ -23,17 +23,25 @@ companion_emit { text: "台词", emotion?: "happy|excited|think|shy|concerned|sa
   → dsh-tts 朗读 + pet-whale 表情/动作 + 写入共享记忆
 
 companion_recent { limit?: 8 }       # 读当前会话/语音会话共享的近期事件摘要
-companion_voice { action: "start"|"stop"|"status" }  # 临时开关语音监听
-companion_system_audio { action: "start"|"stop"|"status" }  # 临时开关系统音频回环监听（游戏/视频声）
 companion_status {}                   # 查看主动发言/语音/隐藏会话/dsh-tts 状态
-companion_set_proactive { enabled: true|false }      # 本次运行临时开关主动发言（默认关）
+companion_observe {}                  # 手动立即做一次快速陪看观察（测试/验收；返回 JSON，可能实际发声）
+companion_set_proactive { enabled: true|false }      # 主动发言开关（总开关关闭时无效）：开=后台陪看+听电脑声音+主动搭话；关=只保留语音唤醒提问
 ```
 
 ## 用户常见请求
 
 1. “看看我在干嘛 / 刚才怎么样”：直接使用 DSH CUA 看当前屏幕回答（文字会话）；如果用户希望听到声音，再调用 `companion_emit`。
-2. “用语音聊 / 开始听我说话”：调用 `companion_voice({ action: "start" })`；提醒持久开关在设置页 `voiceListen`。
+2. “用语音聊 / 开始听我说话”：确保插件总开关开启（设置页「启用桌面陪伴插件」）；总开关开启后麦克风语音监听待命，主动发言关闭时仍可语音唤醒提问。要后台陪看/主动搭话再打开「主动发言」。
 3. “刚才语音聊了什么”：调用 `companion_recent` 读取共享摘要；完整语音会话记录在 `windows-companion-voice` 会话里。
-4. “别听了/安静”：调用 `companion_voice({ action: "stop" })` 和/或 `companion_set_proactive({ enabled: false })`。
-5. “听听电脑/游戏的声音”：需要主动发言开启（后台持续听）；主动发言关闭时不采电脑声音，语音唤醒只实时看画面。`companion_system_audio({ action: "start" })` 只控制该通道的子开关；声音进入滚动上下文，不逐段触发回复。
+4. “别听了/安静”：关闭「主动发言」→ 只停后台看画面/听电脑声音/主动搭话，语音提问仍可用；要完全静默则关闭插件总开关「启用桌面陪伴插件」。
+5. “听听电脑/游戏的声音”：主动发言开启即自动附带系统声音回环，无需额外开关。
 6. “帮我点一下/关窗口”：使用 DSH 内置 CUA，而不是本插件。
+
+## 主动陪看（v0.1.14+ 快速观察层）
+
+- 主动发言开启时：按 `proactiveIntervalSeconds` 截主屏一帧 + 同一时刻截止的声音 ASR 文字/音量能量 → 快速多模态模型输出 JSON → 只有评分/冷却/上限通过才 `companion_emit`；
+- 不创建隐藏会话、不走 CUA 工具循环；`observing` 单飞，忙时直接跳过不排队；未说出口的台词记入 `observe` 记忆；
+- 静态/微小变化画面（哈希一致或 8×8 灰度网格变化 < 0.01，且声音无新增）跳过模型调用；画面明显变化（score ≥ 0.12，疑似切场景）时下一次观察提前到 `sceneChangeIntervalSeconds`（默认 6 秒）；
+- 观察时间线保留最近 8 次（画面/活动/注意点）注入 prompt；音量能量带趋势与能量推测（仅推测，不含音色/情绪/BGM 分类）；
+- 从第二次观察起，快速模型同时收到**上一帧 + 当前帧**两张截图（对比动作/镜头/文字变化）；上一帧仅临时目录保留，下轮替换或卸载即删，不写共享记忆；音量峰值事件带时间戳随能量摘要注入；
+- 语音提问默认走**快速直答**：实时截帧+最近声音上下文直接问快速多模态模型；普通聊天/看当前画面直接由 `companion_emit` 回答；只有 `delegate=true`（操作电脑/复杂任务）或直答失败时才回退隐藏 `windows-companion-voice` 会话（CUA 实时看屏/操作）。

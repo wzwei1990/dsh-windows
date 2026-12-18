@@ -17,6 +17,10 @@ export interface Config {
   proactiveEnabled: boolean
   /** 开启主动发言后的后台观察间隔（秒）。 */
   proactiveIntervalSeconds: number
+  /** 快速观察截图的缩放最长边（像素）。 */
+  screenMaxEdge: number
+  /** 检测到画面明显变化/切场景时，下一次快速观察的最短间隔（秒；>= proactiveInterval 时等同不加速）。 */
+  sceneChangeIntervalSeconds: number
   /** 主动发言的最低评分（0-100）。 */
   minSpeakScore: number
   /** 两次主动发言的最小间隔（秒）。 */
@@ -37,12 +41,8 @@ export interface Config {
   persona: string
   /** 是否允许朗读回复（dsh-tts）。 */
   voiceEnabled: boolean
-  /** 语音对话监听（麦克风 VAD，默认关闭；开启后说话会进入语音陪伴会话）。 */
-  voiceListen: boolean
   /** 麦克风设备名（留空自动选）。 */
   voiceDevice: string
-  /** 系统音频回环监听（游戏/视频/电脑播放声，独立于麦克风；默认关闭）。 */
-  systemAudioListen: boolean
   /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
   companionRoot: string
   /** 语音陪伴会话挂载到哪个 DSH 工作区（按标题查找；不存在时在该目录创建）。 */
@@ -52,9 +52,9 @@ export interface Config {
 export const DEFAULT_CONFIG: Config = {
   enabled: true,
   proactiveEnabled: false,
-  proactiveIntervalSeconds: 20,
+  proactiveIntervalSeconds: 12,
   minSpeakScore: 70,
-  minSpeakIntervalSeconds: 60,
+  minSpeakIntervalSeconds: 25,
   maxSpeaksPerHour: 12,
   quietHours: '00:00-08:00',
   allowProcesses: '',
@@ -63,24 +63,24 @@ export const DEFAULT_CONFIG: Config = {
   companionModel: '',
   persona: DEFAULT_PERSONA,
   voiceEnabled: true,
-  voiceListen: false,
   voiceDevice: '',
-  systemAudioListen: false,
   companionRoot: '',
   companionWorkspace: '电脑陪伴',
+  screenMaxEdge: 1280,
+  sceneChangeIntervalSeconds: 6,
 }
 
 export const Config = z.object({
   enabled: z.boolean().default(DEFAULT_CONFIG.enabled)
     .description('总开关：关闭后桌面陪伴不工作').volatile(),
   proactiveEnabled: z.boolean().default(DEFAULT_CONFIG.proactiveEnabled)
-    .description('主动发言开关：默认关闭；关闭时不后台观察、不主动说话，只在被问到时才看和说').volatile(),
+    .description('主动发言：开=后台定时截屏+听电脑/游戏声音+语音提问+值得时主动搭话；关=不后台看/听/不主动说话，只保留语音唤醒提问').volatile(),
   proactiveIntervalSeconds: z.number().default(DEFAULT_CONFIG.proactiveIntervalSeconds)
-    .description('主动发言观察间隔（秒，默认 20，范围 5~300）').volatile(),
+    .description('后台陪看采样间隔（秒，默认 12，范围 5~300）：截屏 + 最近声音摘要同步送快速模型').volatile(),
   minSpeakScore: z.number().default(DEFAULT_CONFIG.minSpeakScore)
     .description('主动发言最低评分（0-100，默认 70）').volatile(),
   minSpeakIntervalSeconds: z.number().default(DEFAULT_CONFIG.minSpeakIntervalSeconds)
-    .description('两次主动发言最小间隔（秒，默认 60）').volatile(),
+    .description('两次主动发言冷却（秒，默认 25）：采样可以更频繁，但开口受此冷却限制').volatile(),
   maxSpeaksPerHour: z.number().default(DEFAULT_CONFIG.maxSpeaksPerHour)
     .description('每小时最多主动发言次数（默认 12）').volatile(),
   quietHours: z.string().default(DEFAULT_CONFIG.quietHours)
@@ -97,16 +97,16 @@ export const Config = z.object({
     .description('陪伴人设：性格、说话风格和边界').volatile(),
   voiceEnabled: z.boolean().default(DEFAULT_CONFIG.voiceEnabled)
     .description('是否允许用 dsh-tts 朗读回复（默认开）').volatile(),
-  voiceListen: z.boolean().default(DEFAULT_CONFIG.voiceListen)
-    .description('语音对话监听：开启后麦克风持续 VAD 识别说话并唤醒语音陪伴会话（默认关闭）').volatile(),
   voiceDevice: z.string().default(DEFAULT_CONFIG.voiceDevice)
     .description('麦克风设备名（留空自动选）').volatile(),
-  systemAudioListen: z.boolean().default(DEFAULT_CONFIG.systemAudioListen)
-    .description('听电脑/游戏声音（WASAPI loopback，默认关闭）：只在主动发言开启时持续采集；主动发言关闭时语音唤醒只看即时画面（CUA），不采瞬时声音').volatile(),
   companionRoot: z.string().default(DEFAULT_CONFIG.companionRoot)
     .description('陪伴事件记忆目录（留空=~/.dsh/dsh-windows）').volatile(),
   companionWorkspace: z.string().default(DEFAULT_CONFIG.companionWorkspace)
     .description('语音陪伴会话挂载的工作区标题（默认：电脑陪伴）').volatile(),
+  screenMaxEdge: z.number().default(DEFAULT_CONFIG.screenMaxEdge)
+    .description('快速观察截图的缩放最长边像素（默认 1280，范围 640~1920）').volatile(),
+  sceneChangeIntervalSeconds: z.number().default(DEFAULT_CONFIG.sceneChangeIntervalSeconds)
+    .description('画面明显变化/疑似切场景时下一次观察的加速间隔（秒，默认 6，范围 5~300；不小于 proactiveIntervalSeconds 时等同关闭加速）').volatile(),
 })
 
 /** 合并宿主传入的配置（兼容 volatile 引用、旧配置缺字段和 YAML 字符串值）。 */
