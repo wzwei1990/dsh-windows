@@ -14,7 +14,14 @@ export interface TargetWindowInfo extends ActiveWindowInfo {
 }
 export declare function activeProcessName(): Promise<string>;
 export declare function activeWindowInfo(): Promise<ActiveWindowInfo>;
-/** 纯函数：优先选最大的可见媒体播放器窗口；没有则回退当前前台窗口。 */
-export declare function pickTargetWindow(windows: WindowCandidate[], foreground: ActiveWindowInfo): TargetWindowInfo;
-/** 一次 PowerShell 扫描：前台窗口 + 所有可见未最小化窗口（用于优先寻找媒体播放器窗口）。 */
-export declare function findObservationTargetWindow(): Promise<TargetWindowInfo>;
+/** 判断一个观察窗口是否属于看视频/媒体场景（用于把陪看时间线限定在视频内容，不混入浏览器/开发页面）。 */
+export declare function isMediaWindow(process: string, title: string): boolean;
+export declare function cuaAppIdForWindow(process: string, title: string): string | undefined;
+/** 按用户命令查询窗口（标题/进程名片段，匹配越精确越靠前；同分时大的窗口优先）。 */
+export declare function resolveWindowQuery(query: string, windows: WindowCandidate[]): TargetWindowInfo[];
+export interface WindowScan {
+    foreground: ActiveWindowInfo;
+    windows: WindowCandidate[];
+}
+/** 一次 PowerShell 扫描：前台窗口 + 所有可见未最小化窗口（用于列出/按命令定位目标窗口）。 */
+export declare function scanWindows(): Promise<WindowScan>;

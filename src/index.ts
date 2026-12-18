@@ -26,7 +26,7 @@ import { startSystemAudioVad } from './loopback.js'
 import { captureScreenContext, screenChangeScore, type ScreenContext } from './screen.js'
 import { captureWindowViaCua } from './cua-capture.js'
 import { analyzeObservation, answerVoiceQuestion, type ObservationResult, type ObserverHostLike } from './observer.js'
-import { findObservationTargetWindow } from './wininfo.js'
+import { activeWindowInfo, isMediaWindow, resolveWindowQuery, scanWindows, type TargetWindowInfo } from './wininfo.js'
 import {
   buildVoicePrompt,
   clearTts,
@@ -117,6 +117,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let audioEvents: Array<{ at: number; level: number }> = []
   let lastAudioLevel = 0
   let lastAudioPeakAt = 0
+  let systemAudioFrames = 0
+  let lastAudioLevelAt = 0
+  let lastMediaSeenAt = 0
+  let pinnedTarget: TargetWindowInfo | undefined
   let lastChangeScore = 0
   let lastChangeText = ''
   let lastCaptureMode = ''
@@ -421,7 +425,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           line: '',
         }
         void memory.append(entry)
-        watchLog.add('audio', transcript)
+        // 只把“正在看视频/媒体”附近的电脑声音记入陪看时间线，避免把系统提示音/其他场景混进视频回顾。
+        if (lastMediaSeenAt > 0 && Date.now() - lastMediaSeenAt < 180_000) watchLog.add('audio', transcript)
         lastSystemAudioError = ''
       } catch (error) {
         if (!disposed) lastSystemAudioError = '系统音频处理失败：' + (error instanceof Error ? error.message : String(error))
@@ -437,6 +442,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     const listener = startSystemAudioVad({
       onSegment: (path, ms) => handleSystemAudioSegment(path, ms),
       onLevel: (level, at) => {
+        systemAudioFrames += 1
+        lastAudioLevelAt = at
         audioLevels.push({ at, level })
         if (level > 0.2 && level > lastAudioLevel * 2.2 && at - lastAudioPeakAt > 2000) {
           audioEvents.push({ at, level })
@@ -536,7 +543,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     observing = true
     let pendingFramePath: string | undefined
     try {
-      const windowInfo = await findObservationTargetWindow()
+      // 默认观察当前前台窗口；用户通过 companion_watch_window 指定后就固定观察那个窗口（直到 clear）。
+      const windowInfo: TargetWindowInfo = pinnedTarget ?? await activeWindowInfo()
       if (!processAllowed(windowInfo.process, cfg.allowProcesses, cfg.blockedProcesses)) {
         return { ok: false, message: '当前前台进程被进程规则禁止观察（' + (windowInfo.process || '未知') + '）' }
       }
@@ -656,7 +664,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         entry.notable = [entry.notable, '（想说的话：' + observation.line + '，未说）'].filter(Boolean).join(' / ')
       }
       await memory.append(entry)
-      watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
+      if (isMediaWindow(observation.process, observation.title)) {
+        lastMediaSeenAt = observation.at
+        watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
+      }
       lastError = ''
       return {
         ok: true,
@@ -707,6 +718,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       systemAudioEffective: effectiveSystemAudioListen(),
       systemAudioListening: systemAudioListener !== undefined,
       systemAudioRecentEntries: systemAudioBuffer.length,
+      systemAudioFrames,
+      lastAudioLevelAt: lastAudioLevelAt === 0 ? null : lastAudioLevelAt,
       ttsAvailable: tts !== undefined,
       asrAvailable: tts?.transcribe !== undefined,
       memoryEntries: memory.entries.length,
@@ -749,6 +762,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         height: lastObservation.height,
       },
       watchLogEntries: watchLog.entries.length,
+      watchTargetMode: pinnedTarget === undefined ? 'foreground' : 'pinned',
+      watchTarget: pinnedTarget ?? null,
       lastError: lastError === '' ? null : lastError,
     }
   }
@@ -828,6 +843,60 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     output: textOutput(),
     isConcurrencySafe: () => false,
     execute: async () => JSON.stringify(await runObservation(true), null, 2),
+  }))
+
+  register(defineTool({
+    name: 'companion_watch_window',
+    description: '查看/设置陪看的目标窗口（听用户命令，不再硬编码媒体播放器）。action=list 列出当前可见未最小化窗口；action=set + query（窗口标题或进程名片段，如“媒体播放器”“Chrome”“微信”）指定之后持续观察的窗口（被遮挡时优先用 CUA 窗口截图）；action=clear 恢复默认观察当前前台窗口；action=status 查看当前目标。',
+    parameters: {
+      action: { type: 'string', required: true, description: 'list / set / clear / status' },
+      query: { type: 'string', description: '窗口标题或进程名片段（set 时必填）' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async (args) => {
+      const input = args as { action?: string; query?: string }
+      const action = String(input.action ?? '').trim().toLowerCase()
+      if (action === 'status') {
+        return JSON.stringify({ mode: pinnedTarget === undefined ? 'foreground' : 'pinned', target: pinnedTarget ?? null }, null, 2)
+      }
+      if (action === 'clear') {
+        pinnedTarget = undefined
+        return JSON.stringify({ ok: true, mode: 'foreground', message: '已恢复默认：观察当前前台窗口' }, null, 2)
+      }
+      if (action === 'list') {
+        const scan = await scanWindows()
+        const rows = scan.windows
+          .slice()
+          .sort((a, b) => (b.width * b.height) - (a.width * a.height))
+          .map(item => ({ process: item.process, title: item.title, width: item.width, height: item.height }))
+        return JSON.stringify({ foreground: scan.foreground, windows: rows }, null, 2)
+      }
+      if (action === 'set') {
+        const query = String(input.query ?? '').trim()
+        if (query === '') return JSON.stringify({ ok: false, message: 'set 需要 query：窗口标题或进程名片段' }, null, 2)
+        const scan = await scanWindows()
+        const matches = resolveWindowQuery(query, scan.windows)
+        if (matches.length === 0) {
+          return JSON.stringify({
+            ok: false,
+            message: '没找到匹配窗口：' + query,
+            visible: scan.windows.slice(0, 20).map(item => ({ process: item.process, title: item.title })),
+          }, null, 2)
+        }
+        if (matches.length > 1) {
+          return JSON.stringify({
+            ok: false,
+            ambiguous: true,
+            message: '匹配到多个窗口，请用更精确的标题/进程名',
+            candidates: matches.slice(0, 10),
+          }, null, 2)
+        }
+        pinnedTarget = matches[0]
+        return JSON.stringify({ ok: true, mode: 'pinned', target: pinnedTarget, message: '已设置陪看目标窗口：' + pinnedTarget.title }, null, 2)
+      }
+      return 'action 必须是 list / set / clear / status'
+    },
   }))
 
   register(defineTool({

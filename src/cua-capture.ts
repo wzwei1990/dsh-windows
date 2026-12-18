@@ -9,7 +9,7 @@ import { copyFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { CompanionHandle } from './companion.js'
 import { screenContextFromImage, type ScreenContext } from './screen.js'
-import { activeWindowInfo, type ActiveWindowInfo, type TargetWindowInfo } from './wininfo.js'
+import { activeWindowInfo, cuaAppIdForWindow, type ActiveWindowInfo, type TargetWindowInfo } from './wininfo.js'
 
 export interface CuaShotMeta {
   ok: boolean
@@ -104,11 +104,28 @@ try {
 `
 }
 
-function collectText(batch: unknown): string {
-  const results = (batch as { results?: Array<{ result?: { content?: Array<{ type?: string; text?: string }> } }> }).results ?? []
+/** 从 tools.execute 批量结果里收集 cua_run_code 的程序输出（优先 value.logs，其次 content 文本块）。 */
+export function collectCuaOutputText(batch: unknown): string {
+  const results = (batch as {
+    results?: Array<{
+      result?: {
+        isError?: boolean
+        value?: { logs?: unknown } | null
+        content?: Array<{ type?: string; text?: string }>
+      }
+    }>
+  }).results ?? []
   const parts: string[] = []
   for (const entry of results) {
-    for (const block of entry.result?.content ?? []) {
+    const result = entry.result
+    if (result === undefined) continue
+    const logs = result.value !== null && typeof result.value === 'object' && Array.isArray(result.value.logs)
+      ? result.value.logs
+      : []
+    for (const line of logs) {
+      if (typeof line === 'string') parts.push(line)
+    }
+    for (const block of result.content ?? []) {
       if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
     }
   }
@@ -128,7 +145,10 @@ export async function captureWindowViaCua(
   destPath: string,
   options: CuaCaptureOptions = {},
 ): Promise<ScreenContext> {
-  const info: TargetWindowInfo = options.info ?? await activeWindowInfo()
+  const baseInfo: TargetWindowInfo = options.info ?? await activeWindowInfo()
+  const info: TargetWindowInfo = baseInfo.cuaAppId === undefined
+    ? { ...baseInfo, ...(cuaAppIdForWindow(baseInfo.process, baseInfo.title) === undefined ? {} : { cuaAppId: cuaAppIdForWindow(baseInfo.process, baseInfo.title) }) }
+    : baseInfo
   if (info.process === '' && info.title === '') throw new Error('没有可取的前台窗口')
   const tools = (ctx as unknown as {
     tools?: { execute?(input: unknown): Promise<unknown> }
@@ -149,7 +169,7 @@ export async function captureWindowViaCua(
     agent: handle.agent as never,
     signal: AbortSignal.timeout(timeoutMs + 2000),
   })
-  const text = collectText(batch)
+  const text = collectCuaOutputText(batch)
   if (text.trim() === '') throw new Error('cua_run_code 没有返回内容')
   const meta = parseCuaShotOutput(text)
   if (meta.path === undefined) throw new Error('CUA 截图没有路径')

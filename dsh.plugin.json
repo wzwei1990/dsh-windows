@@ -1,6 +1,6 @@
 {
   "id": "dsh-windows",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "main": "./lib/index.js",
   "description": "桌面 AI 陪伴编排层：隐藏语音陪伴会话 + 主动发言（默认关闭）；看屏幕/操作交给 DSH CUA，形象交给 pet-whale，语音交给 dsh-tts。",
   "engines": {
@@ -13,6 +13,7 @@
       "companion_status",
       "companion_now",
       "companion_observe",
+      "companion_watch_window",
       "companion_set_proactive"
     ],
     "skills": [

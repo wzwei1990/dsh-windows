@@ -19,6 +19,8 @@ export interface CuaShotMeta {
 }
 /** 解析 cua_run_code 输出文本里的标记 JSON（也兼容 inspect 前后带其它文字）。 */
 export declare function parseCuaShotOutput(text: string): CuaShotMeta;
+/** 从 tools.execute 批量结果里收集 cua_run_code 的程序输出（优先 value.logs，其次 content 文本块）。 */
+export declare function collectCuaOutputText(batch: unknown): string;
 export interface CuaCaptureOptions {
     /** 测试注入用；缺省取当前前台窗口 */
     info?: TargetWindowInfo;

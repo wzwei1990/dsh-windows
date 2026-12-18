@@ -72,7 +72,7 @@ test('插件总开关关闭：全部静默，注册新工具，不创建隐藏�
       await sleep(1200)
       assert.equal(mock.created.length, 0)
       assert.deepEqual(mock.tools.map(tool => tool.name), [
-        'companion_emit', 'companion_recent', 'companion_status', 'companion_now', 'companion_observe', 'companion_set_proactive',
+        'companion_emit', 'companion_recent', 'companion_status', 'companion_now', 'companion_observe', 'companion_watch_window', 'companion_set_proactive',
       ])
       const statusTool = mock.tools.find(tool => tool.name === 'companion_status')
       const status = JSON.parse(await statusTool.execute({}, { signal: new AbortController().signal }))

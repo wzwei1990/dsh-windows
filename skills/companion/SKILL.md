@@ -25,6 +25,7 @@ companion_emit { text: "台词", emotion?: "happy|excited|think|shy|concerned|sa
 companion_recent { limit?: 8 }       # 读当前会话/语音会话共享的近期事件摘要
 companion_status {}                   # 查看主动发言/语音/隐藏会话/dsh-tts 状态
 companion_observe {}                  # 手动立即做一次快速陪看观察（测试/验收；返回 JSON，可能实际发声）
+companion_watch_window { action: "list"|"set"|"clear"|"status", query?: "标题或进程片段" }  # 听用户命令指定陪看窗口；clear 恢复观察当前前台窗口
 companion_set_proactive { enabled: true|false }      # 主动发言开关（总开关关闭时无效）：开=后台陪看+听电脑声音+主动搭话；关=只保留语音唤醒提问
 ```
 
@@ -35,6 +36,7 @@ companion_set_proactive { enabled: true|false }      # 主动发言开关（总�
 3. “刚才视频讲了什么 / 刚才语音聊了什么”：调用 `companion_recent` 读取共享摘要 + 最近陪看记录（画面观察+声音转写时间线），按时间线总结；长视频早期记录可能被裁掉、重启后内存时间线清空，需如实说明。
 4. “别听了/安静”：关闭「主动发言」→ 只停后台看画面/听电脑声音/主动搭话，语音提问仍可用；要完全静默则关闭插件总开关「启用桌面陪伴插件」。
 5. “听听电脑/游戏的声音”：主动发言开启即自动附带系统声音回环，无需额外开关。
+6. “看媒体播放器那个窗口 / 看 Chrome / 看微信 / 别固定了”：先 `companion_watch_window({action:"list"})` 查窗口；用户指定后用 `action:"set", query` 设置（多个匹配让用户再确认）；`action:"clear"` 恢复默认看当前前台窗口。不要自己猜或硬编码成媒体播放器。
 6. “帮我点一下/关窗口”：使用 DSH 内置 CUA，而不是本插件。
 
 ## 主动陪看（v0.1.14+ 快速观察层）
