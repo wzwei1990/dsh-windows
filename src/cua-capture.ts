@@ -170,7 +170,15 @@ export async function captureWindowViaCua(
     signal: AbortSignal.timeout(timeoutMs + 2000),
   })
   const text = collectCuaOutputText(batch)
-  if (text.trim() === '') throw new Error('cua_run_code 没有返回内容')
+  if (!text.includes(MARKER)) {
+    const first = (batch as {
+      results?: Array<{ result?: { isError?: boolean; error?: unknown; value?: unknown; content?: Array<{ type?: string; text?: string }> } }>
+    }).results?.[0]?.result
+    const errorText = first?.error === undefined ? '' : JSON.stringify(first.error)
+    const contentText = (first?.content ?? []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join(' ')
+    const detail = [errorText, contentText, text].filter(part => part !== '').join(' | ').slice(0, 800)
+    throw new Error('cua_run_code 没有返回截图标记' + (detail === '' ? '' : '：' + detail))
+  }
   const meta = parseCuaShotOutput(text)
   if (meta.path === undefined) throw new Error('CUA 截图没有路径')
   await copyFile(meta.path, destPath)
