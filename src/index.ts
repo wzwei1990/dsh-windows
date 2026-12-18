@@ -996,6 +996,15 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   const timer = housekeeping as unknown as { unref?: () => void }
   if (typeof timer.unref === 'function') timer.unref()
 
+  // 统一会话：插件启用时加载现有隐藏陪伴会话（只恢复会话/改标题/补录记录，不截屏、不监听、不主动说话）。
+  if (current().enabled) {
+    void (async () => {
+      await memory.load()
+      const handle = await ensureVoiceAgent()
+      if (handle !== undefined && !disposed) await backfillUnifiedRecords(handle)
+    })().catch(() => undefined)
+  }
+
   const cleanup = (): void => {
     if (disposed) return
     disposed = true

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
-import { cleanupCorruptPtcTail, decodeZstdFrames, repairCompanionSessionFileSync } from '../lib/session-repair.js'
+import { cleanupCorruptPtcTail, decodeZstdFrames, decodeZstdFramesList, repairCompanionSessionFileSync } from '../lib/session-repair.js'
 
 const frame = (text) => zstdCompressSync(Buffer.from(text, 'utf8'), { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
 
@@ -50,9 +50,20 @@ test('repairCompanionSessionFileSync 解码多帧、备份并修复损坏会话�
     assert.equal(result.repaired, true)
     assert.equal(result.removed, 2)
     assert.ok(existsSync(result.backupPath))
-    const repaired = zstdDecompressSync(readFileSync(file)).toString('utf8')
+    const frames = decodeZstdFramesList(readFileSync(file)).map(part => part.toString('utf8'))
+    assert.equal(frames.length, 2)
+    assert.equal(frames[0], good.split('\n')[0] + '\n')
+    assert.equal(frames[0].split('\n').length, 2)
+    const repaired = frames.join('')
     assert.equal(repaired, good)
     assert.equal(repairCompanionSessionFileSync(file).repaired, false)
+    // 已经干净但被旧修复压成单帧的日志：自动重排成「header 单独一帧 + 事件一帧」
+    writeFileSync(file, zstdCompressSync(Buffer.from(good, 'utf8'), { params: { [constants.ZSTD_c_checksumFlag]: 1 } }))
+    const normalized = repairCompanionSessionFileSync(file)
+    assert.equal(normalized.repaired, true)
+    assert.equal(normalized.removed, 0)
+    assert.equal(decodeZstdFramesList(readFileSync(file))[0].toString('utf8'), good.split('\n')[0] + '\n')
+    assert.equal(decodeZstdFrames(readFileSync(file)).toString('utf8'), good)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

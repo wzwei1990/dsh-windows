@@ -10,6 +10,10 @@ const PTC_DISPATCH_TYPES = new Set(['tool/ptc-dispatch-start', 'tool/ptc-dispatc
 
 /** 逐帧解码 zstd JSONL（DSH 持久化是多帧格式，Node 的 zstdDecompressSync 默认只解第一帧）。 */
 export function decodeZstdFrames(bytes: Buffer): Buffer {
+  return Buffer.concat(decodeZstdFramesList(bytes))
+}
+
+export function decodeZstdFramesList(bytes: Buffer): Buffer[] {
   const parts: Buffer[] = []
   let offset = 0
   while (offset < bytes.length) {
@@ -42,7 +46,7 @@ export function decodeZstdFrames(bytes: Buffer): Buffer {
     if (offset > bytes.length) throw new Error('torn Zstandard frame')
     parts.push(zstdDecompressSync(bytes.subarray(start, offset)))
   }
-  return Buffer.concat(parts)
+  return parts
 }
 
 export interface LogCleanupResult {
@@ -104,16 +108,25 @@ export function repairCompanionSessionFileSync(file: string): RepairResult {
   if (!existsSync(file)) return { repaired: false, reason: 'session file not found' }
   try {
     const original = readFileSync(file)
-    const decoded = decodeZstdFrames(original).toString('utf8')
+    const frames = decodeZstdFramesList(original).map(part => part.toString('utf8'))
+    // DSH 要求第一帧恰好只有一行 session header，其余事件在后续帧里。
+    const firstFrameOk = frames.length > 0 && frames[0] === frames[0]!.split('\n')[0] + '\n'
+    const decoded = frames.join('')
     const cleaned = cleanupCorruptPtcTail(decoded)
-    if (!cleaned.changed) return { repaired: false, removed: 0, reason: cleaned.reason }
+    if (!cleaned.changed && cleaned.reason !== undefined) return { repaired: false, removed: 0, reason: cleaned.reason }
+    if (!cleaned.changed && firstFrameOk) return { repaired: false, removed: 0 }
+    const finalText = cleaned.changed ? cleaned.text : decoded
+    const firstBreak = finalText.indexOf('\n')
+    if (firstBreak < 0) return { repaired: false, removed: 0, reason: 'session header line is missing' }
+    const headerFrameText = finalText.slice(0, firstBreak + 1)
+    const restText = finalText.slice(firstBreak + 1)
+    const options = { params: { [constants.ZSTD_c_checksumFlag]: 1 } }
+    const repairedFrames = [zstdCompressSync(Buffer.from(headerFrameText, 'utf8'), options)]
+    if (restText !== '') repairedFrames.push(zstdCompressSync(Buffer.from(restText, 'utf8'), options))
     const backupPath = file + '.companion-backup-' + Date.now()
     copyFileSync(file, backupPath)
-    const repaired = zstdCompressSync(Buffer.from(cleaned.text, 'utf8'), {
-      params: { [constants.ZSTD_c_checksumFlag]: 1 },
-    })
     const temp = file + '.companion-repair.tmp'
-    writeFileSync(temp, repaired)
+    writeFileSync(temp, Buffer.concat(repairedFrames))
     renameSync(temp, file)
     return { repaired: true, file, removed: cleaned.removed, backupPath }
   } catch (error) {
@@ -123,13 +136,13 @@ export function repairCompanionSessionFileSync(file: string): RepairResult {
 
 /** 在 ~/.dsh/sessions 中查找指定隐藏会话的最新 v4 zstd 日志。 */
 export function findCompanionSessionFileSync(root: string, sessionId: string): string | undefined {
-  const bases = [
-    process.env.DSH_HOME === undefined ? '' : join(process.env.DSH_HOME, 'sessions'),
-    join(dirname(root), 'sessions'),
-  ].filter(base => base !== '')
   // 自定义/临时 companionRoot（例如测试用临时目录）不去翻本机真实 ~/.dsh，避免误修用户的会话。
   const isTempRoot = root.toLowerCase().startsWith(tmpdir().toLowerCase())
-  if (!isTempRoot) bases.push(join(homedir(), '.dsh', 'sessions'))
+  const bases = [
+    isTempRoot || process.env.DSH_HOME === undefined ? '' : join(process.env.DSH_HOME, 'sessions'),
+    join(dirname(root), 'sessions'),
+    isTempRoot ? '' : join(homedir(), '.dsh', 'sessions'),
+  ].filter(base => base !== '')
   const found: string[] = []
   for (const base of new Set(bases)) {
     if (!existsSync(base)) continue

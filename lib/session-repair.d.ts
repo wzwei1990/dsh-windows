@@ -1,6 +1,7 @@
 /** 修复旧版直调 CUA 时留下的「turn 外 PTC 派发日志」导致的会话损坏；只删除尾部无效的 tool/ptc-dispatch* 事件。 */
 /** 逐帧解码 zstd JSONL（DSH 持久化是多帧格式，Node 的 zstdDecompressSync 默认只解第一帧）。 */
 export declare function decodeZstdFrames(bytes: Buffer): Buffer;
+export declare function decodeZstdFramesList(bytes: Buffer): Buffer[];
 export interface LogCleanupResult {
     changed: boolean;
     text: string;
