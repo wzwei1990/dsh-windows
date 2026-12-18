@@ -1,0 +1,164 @@
+/**
+ * 实验性 CUA 窗口截图通道：
+ * 直接以隐藏陪伴 Agent 的身份调用 cua_run_code（固定程序，不经 LLM 决策），
+ * 用 CUA 的窗口级 getScreenshot 截当前前台窗口（被其他窗口部分遮挡也能截窗口本身）。
+ * 失败/未授权/超时由调用方回退到整屏截图。
+ */
+
+import { copyFile } from 'node:fs/promises'
+import type { Context } from '@deepseek-ai/cordis'
+import type { CompanionHandle } from './companion.js'
+import { screenContextFromImage, type ScreenContext } from './screen.js'
+import { activeWindowInfo, type ActiveWindowInfo, type TargetWindowInfo } from './wininfo.js'
+
+export interface CuaShotMeta {
+  ok: boolean
+  error?: string
+  path?: string
+  width?: number
+  height?: number
+  title?: string
+  appName?: string
+}
+
+const MARKER = 'COMPANION_CUA_SHOT:'
+
+/** 解析 cua_run_code 输出文本里的标记 JSON（也兼容 inspect 前后带其它文字）。 */
+export function parseCuaShotOutput(text: string): CuaShotMeta {
+  const index = text.indexOf(MARKER)
+  if (index < 0) throw new Error('CUA 程序没有返回截图标记')
+  const rest = text.slice(index + MARKER.length)
+  const end = rest.indexOf('}')
+  if (end < 0) throw new Error('CUA 截图输出不是完整 JSON')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rest.slice(0, end + 1))
+  } catch {
+    throw new Error('CUA 截图输出 JSON 解析失败')
+  }
+  if (parsed === null || typeof parsed !== 'object') throw new Error('CUA 截图输出格式不对')
+  const value = parsed as Record<string, unknown>
+  if (value.ok !== true) {
+    throw new Error(String(value.error ?? 'CUA 窗口截图失败'))
+  }
+  if (typeof value.path !== 'string' || value.path === '') throw new Error('CUA 截图没有返回文件路径')
+  return {
+    ok: true,
+    path: value.path,
+    width: Number(value.width ?? 0),
+    height: Number(value.height ?? 0),
+    title: typeof value.title === 'string' ? value.title : '',
+    appName: typeof value.appName === 'string' ? value.appName : '',
+  }
+}
+
+function buildProgram(info: TargetWindowInfo): string {
+  const processToken = JSON.stringify(info.process.toLowerCase())
+  const titleToken = JSON.stringify(info.title)
+  const appIdToken = JSON.stringify(info.cuaAppId ?? '')
+  return `
+const info = { process: ${processToken}, title: ${titleToken}, appId: ${appIdToken} };
+try {
+  let app;
+  if (info.appId !== '') {
+    app = await cua.getApp(info.appId);
+  } else {
+    const apps = await cua.listApps();
+    const proc = info.process;
+    let match = apps.find(a => String(a.displayName || '').toLowerCase() === proc);
+    if (!match && proc !== '') match = apps.find(a => String(a.displayName || '').toLowerCase().includes(proc) || String(a.id || '').toLowerCase().includes(proc));
+    if (!match) {
+      inspect(${JSON.stringify(MARKER)} + JSON.stringify({ ok: false, error: 'app-not-found', apps: apps.map(a => a.displayName) }));
+    }
+    if (match) app = await cua.getApp(match.id);
+  }
+  if (!app) {
+    // 已返回 app-not-found
+  } else {
+    const wins = await app.getWindows();
+    const onScreen = wins.filter(w => w.isOnScreen === true);
+    const pool = onScreen.length > 0 ? onScreen : wins;
+    const norm = (s) => String(s || '').trim();
+    const area = (w) => Number((w.bounds && w.bounds.width) || 0) * Number((w.bounds && w.bounds.height) || 0);
+    let row;
+    if (info.title !== '') {
+      row = pool.find(w => norm(w.title) === norm(info.title));
+      if (!row) {
+        const needle = norm(info.title).slice(0, 14);
+        row = pool.find(w => needle !== '' && norm(w.title).includes(needle))
+          || pool.find(w => norm(w.title) !== '' && norm(info.title).includes(norm(w.title).slice(0, 14)));
+      }
+    }
+    row = row || pool.slice().sort((a, b) => area(b) - area(a))[0] || wins[0];
+    if (!row) {
+      inspect(${JSON.stringify(MARKER)} + JSON.stringify({ ok: false, error: 'no-window' }));
+    } else {
+      const win = await app.getWindow(row.windowId);
+      const img = await win.getScreenshot();
+      inspect(${JSON.stringify(MARKER)} + JSON.stringify({ ok: true, path: String(img.path), width: Number(img.width), height: Number(img.height), title: String(row.title || ''), appName: String(row.appName || '') }));
+    }
+  }
+} catch (error) {
+  inspect(${JSON.stringify(MARKER)} + JSON.stringify({ ok: false, error: String((error && error.message) || error) }));
+}
+`
+}
+
+function collectText(batch: unknown): string {
+  const results = (batch as { results?: Array<{ result?: { content?: Array<{ type?: string; text?: string }> } }> }).results ?? []
+  const parts: string[] = []
+  for (const entry of results) {
+    for (const block of entry.result?.content ?? []) {
+      if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    }
+  }
+  return parts.join('\n')
+}
+
+export interface CuaCaptureOptions {
+  /** 测试注入用；缺省取当前前台窗口 */
+  info?: TargetWindowInfo
+  timeoutMs?: number
+}
+
+/** 用隐藏陪伴 Agent 的 CUA 能力截当前前台窗口，写入 destPath 并返回统一 ScreenContext。 */
+export async function captureWindowViaCua(
+  ctx: Context,
+  handle: CompanionHandle,
+  destPath: string,
+  options: CuaCaptureOptions = {},
+): Promise<ScreenContext> {
+  const info: TargetWindowInfo = options.info ?? await activeWindowInfo()
+  if (info.process === '' && info.title === '') throw new Error('没有可取的前台窗口')
+  const tools = (ctx as unknown as {
+    tools?: { execute?(input: unknown): Promise<unknown> }
+  }).tools
+  if (tools?.execute === undefined) throw new Error('宿主没有 tools 服务')
+  const timeoutMs = Math.max(1000, options.timeoutMs ?? 20_000)
+  const batch = await tools.execute({
+    calls: [{
+      type: 'tool-call',
+      id: 'cua-shot-' + Date.now().toString(36),
+      name: 'cua_run_code',
+      arguments: JSON.stringify({
+        code: buildProgram(info),
+        description: 'Capture current foreground window screenshot for companion observation',
+        timeoutMs,
+      }),
+    }],
+    agent: handle.agent as never,
+    signal: AbortSignal.timeout(timeoutMs + 2000),
+  })
+  const text = collectText(batch)
+  if (text.trim() === '') throw new Error('cua_run_code 没有返回内容')
+  const meta = parseCuaShotOutput(text)
+  if (meta.path === undefined) throw new Error('CUA 截图没有路径')
+  await copyFile(meta.path, destPath)
+  return screenContextFromImage(
+    destPath,
+    meta.width ?? 0,
+    meta.height ?? 0,
+    meta.title !== undefined && meta.title !== '' ? meta.title : info.title,
+    info.process,
+  )
+}

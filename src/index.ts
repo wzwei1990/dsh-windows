@@ -23,9 +23,10 @@ import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
 import { LiveConfig } from './liveconfig.js'
 import { startMicVad } from './mic.js'
 import { startSystemAudioVad } from './loopback.js'
-import { captureScreenContext, screenChangeScore } from './screen.js'
+import { captureScreenContext, screenChangeScore, type ScreenContext } from './screen.js'
+import { captureWindowViaCua } from './cua-capture.js'
 import { analyzeObservation, answerVoiceQuestion, type ObservationResult, type ObserverHostLike } from './observer.js'
-import { activeProcessName } from './wininfo.js'
+import { findObservationTargetWindow } from './wininfo.js'
 import {
   buildVoicePrompt,
   clearTts,
@@ -39,6 +40,7 @@ import {
 } from './companion.js'
 import { processAllowed, quietNow } from './decision.js'
 import { MemoryStore, type MemoryEntry } from './memory.js'
+import { WatchLog } from './watchlog.js'
 
 export { Config }
 
@@ -88,6 +90,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     ? initial.companionRoot.trim()
     : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
   const memory = new MemoryStore(root)
+  const watchLog = new WatchLog()
   void memory.load().then(() => {
     // 重启后从共享记忆恢复最近观察时间线（文本，不含截图），让陪看理解有连续性。
     observationHistory = memory.entries
@@ -116,6 +119,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastAudioPeakAt = 0
   let lastChangeScore = 0
   let lastChangeText = ''
+  let lastCaptureMode = ''
+  let lastCaptureNote = ''
+  let cuaCaptureBackoffUntil = 0
   let lastObserverError = ''
   let audioLevels: Array<{ at: number; level: number }> = []
   let voiceHandle: CompanionHandle | undefined
@@ -337,6 +343,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
             audioEnergy: effectiveProactive() ? recentAudioEnergy(15_000) : '',
             recentSummary: memory.summary(10),
             latestObservation: latestObservationSummary(),
+            watchLog: watchLog.format(8000),
           })
           lastObserverError = ''
           if (!answer.delegate && answer.answer.trim() !== '') {
@@ -357,6 +364,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
             memorySummary: memory.summary(8),
             audioContext: effectiveProactive() ? recentSystemAudioText(15_000) : '',
             observationSummary: latestObservationSummary(),
+            watchLog: watchLog.format(8000),
           }))
           lastError = ''
         }
@@ -413,6 +421,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           line: '',
         }
         void memory.append(entry)
+        watchLog.add('audio', transcript)
         lastSystemAudioError = ''
       } catch (error) {
         if (!disposed) lastSystemAudioError = '系统音频处理失败：' + (error instanceof Error ? error.message : String(error))
@@ -527,12 +536,33 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     observing = true
     let pendingFramePath: string | undefined
     try {
-      const processName = await activeProcessName()
-      if (!processAllowed(processName, cfg.allowProcesses, cfg.blockedProcesses)) {
-        return { ok: false, message: '当前前台进程被进程规则禁止观察（' + (processName || '未知') + '）' }
+      const windowInfo = await findObservationTargetWindow()
+      if (!processAllowed(windowInfo.process, cfg.allowProcesses, cfg.blockedProcesses)) {
+        return { ok: false, message: '当前前台进程被进程规则禁止观察（' + (windowInfo.process || '未知') + '）' }
       }
       pendingFramePath = join(tmpdir(), 'dsh-windows', 'screen-' + now + '.png')
-      const screen = await captureScreenContext(pendingFramePath, cfg.screenMaxEdge)
+      let screen: ScreenContext | undefined
+      // 优先尝试 CUA 窗口截图（隐藏陪伴 Agent 的 cua_run_code 固定程序，不经 LLM 决策）；
+      // 首次需要在隐藏会话里授权目标应用，未授权/超时/失败自动回退整屏截图。
+      if (Date.now() >= cuaCaptureBackoffUntil) {
+        const agentHandle = await ensureVoiceAgent()
+        if (agentHandle !== undefined) {
+          try {
+            screen = await captureWindowViaCua(ctx, agentHandle, pendingFramePath, { info: windowInfo })
+            lastCaptureMode = 'cua-window'
+            lastCaptureNote = ''
+            cuaCaptureBackoffUntil = 0
+          } catch (error) {
+            lastCaptureNote = 'CUA 窗口截图失败，回退整屏：' + (error instanceof Error ? error.message : String(error))
+            // 授权未完成/应用不匹配时不要每次采样都白等：失败后 60 秒内直接用整屏回退。
+            cuaCaptureBackoffUntil = Date.now() + 60_000
+          }
+        }
+      }
+      if (screen === undefined) {
+        screen = await captureScreenContext(pendingFramePath, cfg.screenMaxEdge)
+        lastCaptureMode = 'screen-fallback'
+      }
       const hasPrevGrid = lastScreenGrid.length === 64 && screen.grid.length === 64
       const changeScore = hasPrevGrid ? screenChangeScore(lastScreenGrid, screen.grid) : 1
       lastChangeScore = changeScore
@@ -626,6 +656,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         entry.notable = [entry.notable, '（想说的话：' + observation.line + '，未说）'].filter(Boolean).join(' / ')
       }
       await memory.append(entry)
+      watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
       lastError = ''
       return {
         ok: true,
@@ -701,6 +732,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         lastChangeText: lastChangeText === '' ? null : lastChangeText,
         nextObservationAt: nextObservationAt === 0 ? null : nextObservationAt,
       },
+      captureMode: lastCaptureMode === '' ? null : lastCaptureMode,
+      lastCaptureNote: lastCaptureNote === '' ? null : lastCaptureNote,
+      cuaCaptureBackoffUntil: cuaCaptureBackoffUntil === 0 ? null : cuaCaptureBackoffUntil,
       lastObserverError: lastObserverError === '' ? null : lastObserverError,
       lastObservation: lastObservation === undefined ? null : {
         at: lastObservation.at,
@@ -714,6 +748,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         width: lastObservation.width,
         height: lastObservation.height,
       },
+      watchLogEntries: watchLog.entries.length,
       lastError: lastError === '' ? null : lastError,
     }
   }
@@ -752,7 +787,11 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     execute: async (args) => {
       const input = args as { limit?: number }
       const limit = Math.max(1, Math.min(30, Math.floor(Number(input.limit) || 8)))
-      return memory.summary(limit)
+      const recent = memory.summary(limit)
+      const timeline = watchLog.format(8000)
+      return timeline === ''
+        ? recent
+        : recent + '\n\n【最近陪看记录（画面观察 + 视频/游戏声音转写，按时间顺序）】\n' + timeline
     },
   }))
 

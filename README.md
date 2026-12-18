@@ -25,7 +25,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | 工具 | 说明 |
 | --- | --- |
 | `companion_emit` | 把台词交给 `dsh-tts` 朗读 + 按 emotion 触发 `pet_react`，并写入共享记忆。隐藏语音会话回复必须调用；文字会话需要出声/表情时也可调用。 |
-| `companion_recent` | 读取共享陪伴记忆摘要（默认最近 8 条），用于回看语音会话/之前发生过什么。 |
+| `companion_recent` | 读取共享陪伴记忆摘要（默认最近 8 条）+ **最近陪看记录**（画面观察 + 视频/游戏声音转写，按时间排列；内存保留最近 160 条/约 12000 字），用于回答“刚才视频讲了什么/之前发生过什么”。 |
 | `companion_status` | 查看主动发言、语音监听、隐藏会话、dsh-tts/ASR 可用性、最近发言/语音和错误。 |
 | `companion_observe` | 手动立即执行一次快速陪看观察（测试用，不改后台间隔）：返回 JSON（scene/activity/notable/speakScore/line/spoke/changeScore），满足评分/冷却/上限会实际 `companion_emit` 发声。 |
 | `companion_set_proactive` | 本次运行临时开关「主动发言」（插件总开关关闭时无效）：开=后台陪看/听电脑声音/主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话；持久化在设置页。 |
@@ -60,6 +60,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 每秒协调器只做轻量计时；到 `proactiveIntervalSeconds`（默认 12 秒）且通过静默时段/进程规则、不在朗读时，走**快速陪看回路**：
 
 1. 截主屏一帧（只读感知，PowerShell → PNG 临时文件；同时算 8×8 灰度网格），取**同一时刻截止**的最近 12 秒系统声音 ASR 文字摘要 + 最近 15 秒音量能量（平均/峰值/趋势/能量推测：明显峰值可能音效爆发、整体较响可能持续音乐/战斗音效、很安静），并附带近 15 秒**带时间戳的音量峰值事件**（明显音量峰值，用于对齐画面变化/音效）；
+   - **优先 CUA 窗口截图（实验）**：先扫描可见未最小化窗口，**优先选最大的媒体播放器窗口**（支持 PotPlayer / VLC / mpv / MPC / wmplayer / Windows 媒体播放器 `Microsoft.Media.Player` → CUA appId `Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic` / MusicBee / foobar2000 / 网易云 / QQ音乐 / Spotify），找不到则取当前前台窗口；以隐藏陪伴 Agent 身份直接执行固定 `cua_run_code` 程序（不经 LLM 决策），对目标应用窗口调 `window.getScreenshot()`，可在视频窗口被其他窗口遮挡时截取窗口本身；首次需要在隐藏陪伴会话里授权目标应用；未授权/失败/超时（约 20 秒）自动回退整屏截图，并 60 秒内不重试 CUA；
 2. 快照包含**上一帧 + 当前帧**（首次只有当前帧）：上一帧只保留在临时目录供下一轮对比，用完/替换/插件卸载即删，不写共享记忆；画面帧（image attachment）+ 声音文字/能量/事件 + 与上次观察的**画面变化程度**（网格平均差：明显变化/轻微/几乎无）+ 最近几次快速观察时间线 + 最近 10 条记忆作为**同一组同步快照**发给快速多模态模型（不创建隐藏会话、不走 CUA 工具循环，一次模型调用出 JSON：scene/activity/notable/speakScore/line/mood/memory）；模型可对比两帧识别动作/镜头切换/文字弹窗变化；
 3. 画面哈希一致或网格几乎无变化（changeScore < 0.01）且声音文字/能量没有新增时跳过这次模型调用（静态画面省延迟/费用）；发现画面明显变化（changeScore ≥ 0.12，疑似切场景/镜头切换）时，下一次观察可提前到 `sceneChangeIntervalSeconds`（默认 6 秒，仍受开口冷却/每小时上限约束）；只有 `speakScore >= minSpeakScore`、有台词、过了 `minSpeakIntervalSeconds` 冷却、未超过每小时上限，才调用 `companion_emit` → dsh-tts 朗读 + pet-whale 表情；
 4. 观察结果（含未说出口的台词）追加到共享记忆 `observe` 事件，供语音问答/后续观察参考；
@@ -87,6 +88,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
   * `delegate=false`：直接 `companion_emit` 回答，延迟主要是截屏 + 一次模型调用（无 CUA 工具循环）；
   * `delegate=true` 或快速直答失败：回退到隐藏 CUA 会话 `windows-companion-voice`，走实时 CUA/工具处理操作与复杂任务；
   * 普通语音聊天不再往隐藏会话追加轮次；语音转写记入 `voice` 记忆，回答记入 `emit` 记忆，供后续上下文使用。
+  * 快速直答/隐藏会话的 prompt 都附带**最近陪看记录** `watchLog`（画面观察 + 声音转写时间线，末 8000 字），因此问“刚才视频讲了什么”时模型可以基于这段记录总结；但记录只覆盖最近一段（长视频早期内容会被裁掉），重启后内存时间线清空（持久化的 `observe/system` 记忆仍在）。
 - **语音提问优先级最高**：发送给隐藏会话前先清空排队消息；若旧轮次（上一句语音或主动检查）还在运行，用 `agent.cancel({kind:'user'})` 打断并等它收敛，再发送新问题，避免排在旧任务后面；
 - 回退隐藏会话时 prompt 附带最近 15 秒滚动声音摘要（每行带时间戳）以及**最近一次快速陪看观察**（画面/活动/注意点，明确标注可能稍旧）；无论哪种模式都明确要求：问到“当前画面/现在在干嘛”时必须先用 CUA 看**此刻**的屏幕，不能只凭旧记忆/旧声音摘要/旧观察；
 - 画面与声音在同一轮一起给到模型：声音是 prompt 里的文字摘要（不是原始音频），画面是模型调用 CUA 后作为工具结果进入上下文的实时截图/界面；两者**不是严格同步录制**——画面通常比声音摘要晚几秒，prompt 会写明当前时间，并要求画面与声音不一致时以实时屏幕为准、不确定不要编造；
@@ -113,7 +115,7 @@ npm test
 
 ### 本地可测入口
 
-- `companion_status`：看 `observer.intervalSeconds / sceneChangeIntervalSeconds / lastChangeScore / lastChangeText / nextObservationAt / hasKeptFrame / lastObserverError` 与最近观察结果；
+- `companion_status`：看 `observer.intervalSeconds / sceneChangeIntervalSeconds / lastChangeScore / lastChangeText / nextObservationAt / hasKeptFrame / lastObserverError`、`captureMode`（`cua-window` 或 `screen-fallback`）、`lastCaptureNote`、`cuaCaptureBackoffUntil` 与最近观察结果；
 - `companion_observe`：不用等后台 12 秒，手动立即跑一轮「截屏（含上一帧）+ 声音摘要 → 快速模型 → 可能发声」，返回完整 JSON 便于验收；
 - 设置页只有两个布尔开关：**插件总开关** 与 **主动发言**；
 - 总开关关 → 全部静默；总开关开 + 主动发言关 → 仅语音唤醒/语音问答可用；总开关开 + 主动发言开 → 后台陪看截屏 + 系统声音回环 + 语音监听 + 主动搭话全开；

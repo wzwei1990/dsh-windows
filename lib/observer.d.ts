@@ -104,6 +104,7 @@ export declare function buildVoiceAnswerUserPrompt(input: {
     audioEnergy?: string;
     recentSummary?: string;
     latestObservation?: string;
+    watchLog?: string;
 }): string;
 export declare function parseVoiceAnswer(raw: string, now?: number): VoiceAnswerResult;
 export declare function resolveModelSelection(config: Pick<ObserverModelConfig, 'provider' | 'model'>, host: Pick<ObserverHostLike, 'agentDefaultModel'>): {
@@ -129,6 +130,7 @@ export declare function answerVoiceQuestion(host: ObserverHostLike, config: Obse
     audioEnergy?: string;
     recentSummary?: string;
     latestObservation?: string;
+    watchLog?: string;
     signal?: AbortSignal;
     now?: Date;
 }): Promise<VoiceAnswerResult>;

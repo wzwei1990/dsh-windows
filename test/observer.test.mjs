@@ -162,10 +162,12 @@ test('语音快速直答 prompt 区分直接回答与 delegate 操作', () => {
     audioEnergy: '平均 0.1 / 峰值 0.3',
     latestObservation: '[14:59:50] 画面：游戏',
     recentSummary: '旧记录',
+    watchLog: '[14:59:40] 画面：开场 / [14:59:45] 声音：故事开始了',
   })
   assert.match(user, /现在画面里是什么/)
   assert.match(user, /视频对白/)
   assert.match(user, /实时画面/)
+  assert.match(user, /故事开始了/)
   const parsed = parseVoiceAnswer('{"answer":"现在在打游戏","mood":"happy","delegate":false}')
   assert.equal(parsed.answer, '现在在打游戏')
   assert.equal(parsed.delegate, false)

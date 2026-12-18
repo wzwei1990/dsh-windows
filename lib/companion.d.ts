@@ -61,6 +61,7 @@ export declare function buildVoicePrompt(input: {
     memorySummary?: string;
     audioContext?: string;
     observationSummary?: string;
+    watchLog?: string;
 }): string;
 export declare function buildProactivePrompt(input: {
     persona: string;
