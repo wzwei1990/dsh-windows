@@ -159,7 +159,9 @@ export async function captureWindowViaCua(
     calls: [{
       type: 'tool-call',
       id: 'cua-shot-' + Date.now().toString(36),
-      name: 'cua_run_code',
+      // 隐藏陪伴会话（ops-ptc 预设）的顶层工具是 run_code（程序内已有全局 cua）；
+      // 顶层并没有 cua_run_code（它只在程序内通过 tools.cua_run_code 可调用）。
+      name: 'run_code',
       arguments: JSON.stringify({
         code: buildProgram(info),
         description: 'Capture current foreground window screenshot for companion observation',
@@ -177,7 +179,7 @@ export async function captureWindowViaCua(
     const errorText = first?.error === undefined ? '' : JSON.stringify(first.error)
     const contentText = (first?.content ?? []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join(' ')
     const detail = [errorText, contentText, text].filter(part => part !== '').join(' | ').slice(0, 800)
-    throw new Error('cua_run_code 没有返回截图标记' + (detail === '' ? '' : '：' + detail))
+    throw new Error('run_code 没有返回截图标记' + (detail === '' ? '' : '：' + detail))
   }
   const meta = parseCuaShotOutput(text)
   if (meta.path === undefined) throw new Error('CUA 截图没有路径')
