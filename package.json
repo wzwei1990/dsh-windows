@@ -1,6 +1,6 @@
 {
   "name": "dsh-windows",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Desktop AI companion orchestrator for DeepSeek Harness: voice companion session, proactive gate (off by default), bridge to CUA, pet-whale and dsh-tts.",
   "type": "module",
   "main": "lib/index.js",
