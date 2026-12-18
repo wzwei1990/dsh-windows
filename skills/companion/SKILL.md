@@ -8,7 +8,7 @@ description: Windows 桌面陪伴。用户要求“看看我在干嘛 / 陪我�
 ## 两种模式
 
 - **文字聊天**：留在当前 DSH 会话，不另建文字会话；看屏幕/操作应用直接用 DSH 内置 CUA（`cua_run_code`）。需要让陪伴搭档出声或做表情时调用 `companion_emit`。要回看语音会话/共享记忆时调用 `companion_recent`。
-- **语音对话**：独立持久会话 `windows-companion-voice`（DSH session store 保存）。开启语音监听或主动发言后，插件唤醒该会话；它用 CUA 看屏幕/操作，并调用 `companion_emit` 开口。**不要试图用主 Agent 的当前文字会话代替它，也不要复制它的历史。**
+- **语音对话**：持久会话 `windows-companion-voice`（显示标题「电脑陪伴」，DSH session store 保存；保留 session id 以沿用 CUA 授权）。开启语音监听或主动发言后，插件唤醒该会话；它用 CUA 看屏幕/操作，并调用 `companion_emit` 开口。语音提问、陪伴回答、陪看画面、电脑声音以 notice 记录追加在该会话里（只展示不触发模型）；旧 `windows-companion` 会话作废归档。**不要试图用主 Agent 的当前文字会话代替它，也不要复制它的历史。**
 
 ## 边界
 

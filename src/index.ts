@@ -17,7 +17,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { tmpdir } from 'node:os'
-import { unlink } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
 import { LiveConfig } from './liveconfig.js'
@@ -28,6 +28,7 @@ import { captureWindowViaCua } from './cua-capture.js'
 import { analyzeObservation, answerVoiceQuestion, type ObservationResult, type ObserverHostLike } from './observer.js'
 import { activeWindowInfo, isMediaWindow, resolveWindowQuery, scanWindows, type TargetWindowInfo } from './wininfo.js'
 import {
+  appendCompanionRecord,
   buildVoicePrompt,
   clearTts,
   ensureCompanionAgent,
@@ -205,6 +206,47 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }
   }
 
+  /** 把一条陪伴记录追加到统一的隐藏陪伴会话（display 标题「电脑陪伴」），只展示不触发模型。 */
+  let unifiedBackfillChecked = false
+  const backfillUnifiedRecords = async (handle: CompanionHandle): Promise<void> => {
+    if (unifiedBackfillChecked) return
+    unifiedBackfillChecked = true
+    const marker = join(root, 'companion-session-records.json')
+    try {
+      const existing = await readFile(marker, 'utf8').catch(() => '')
+      if (existing.trim() !== '') return
+      // 首次启用统一记录：把今天已发生、仍留在记忆里的媒体窗口观察补进「电脑陪伴」会话。
+      await memory.load()
+      const startOfDay = new Date()
+      startOfDay.setHours(0, 0, 0, 0)
+      const rows = memory.recent(60)
+        .filter(item => item.kind === 'observe' && item.at >= startOfDay.getTime() && isMediaWindow(item.process ?? '', item.title ?? ''))
+        .sort((a, b) => a.at - b.at)
+      for (const item of rows) {
+        const time = new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })
+        appendCompanionRecord(handle, {
+          summary: '陪看：' + ((item.scene ?? item.title ?? '视频画面').slice(0, 40)),
+          text: `【陪伴画面】[${time}] ${item.title || item.process || '媒体窗口'}\n画面：${item.scene || '（未描述）'}\n活动：${item.activity || '（未知）'}` + (item.notable === '' || item.notable === undefined ? '' : '\n注意：' + item.notable),
+        })
+      }
+      await writeFile(marker, JSON.stringify({ done: true, at: Date.now(), backfilled: rows.length }) + '\n', 'utf8').catch(() => undefined)
+    } catch {
+      // 首次补录只是增强体验，失败不影响后续实时记录
+    }
+  }
+
+  const recordCompanion = async (summary: string, text: string): Promise<void> => {
+    try {
+      const handle = await ensureVoiceAgent()
+      if (handle !== undefined) {
+        await backfillUnifiedRecords(handle)
+        appendCompanionRecord(handle, { summary, text })
+      }
+    } catch {
+      // 会话记录失败不影响陪伴主流程
+    }
+  }
+
   const emit = async (input: { text: string; emotion?: string }): Promise<{ text: string; emotion?: string; spoke: boolean; message: string }> => {
     const cfg = current()
     const text = input.text.trim()
@@ -232,6 +274,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         spoke,
       }
       await memory.append(entry)
+      await recordCompanion(
+        '陪伴说：' + text.slice(0, 40),
+        '【陪伴说】' + text + (emotion === undefined ? '' : '（情绪：' + emotion + '）'),
+      )
     }
     return { text, ...(emotion === undefined ? {} : { emotion }), spoke, message }
   }
@@ -333,6 +379,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           line: '',
         }
         void memory.append(voiceEntry)
+        await recordCompanion('语音提问：' + transcript.slice(0, 40), '【用户语音】' + transcript)
         let handled = false
         const screenPath = join(tmpdir(), 'dsh-windows', 'voice-' + Date.now() + '.png')
         try {
@@ -427,6 +474,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         void memory.append(entry)
         // 只把“正在看视频/媒体”附近的电脑声音记入陪看时间线，避免把系统提示音/其他场景混进视频回顾。
         if (lastMediaSeenAt > 0 && Date.now() - lastMediaSeenAt < 180_000) watchLog.add('audio', transcript)
+        await recordCompanion('电脑声音：' + transcript.slice(0, 40), '【电脑声音】' + transcript)
         lastSystemAudioError = ''
       } catch (error) {
         if (!disposed) lastSystemAudioError = '系统音频处理失败：' + (error instanceof Error ? error.message : String(error))
@@ -633,6 +681,16 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       observationHistory.push({ at: observation.at, scene: observation.scene, activity: observation.activity, notable: observation.notable })
       while (observationHistory.length > 8) observationHistory.shift()
       lastObserverError = ''
+      const shouldRecordWatch = pinnedTarget !== undefined || isMediaWindow(observation.process, observation.title)
+      if (shouldRecordWatch) {
+        lastMediaSeenAt = observation.at
+        watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
+        const time = new Date(observation.at).toLocaleTimeString('zh-CN', { hour12: false })
+        await recordCompanion(
+          '陪看：' + (observation.scene || observation.title).slice(0, 40),
+          `【陪伴画面】[${time}] ${observation.title || observation.process || '当前窗口'}\n画面：${observation.scene || '（未描述）'}\n活动：${observation.activity || '（未知）'}` + (observation.notable === '' ? '' : '\n注意：' + observation.notable),
+        )
+      }
       // 是否开口：评分阈值 + 冷却 + 每小时上限（采样频率与开口频率解耦）。
       let spoke = false
       const score = Math.max(0, Math.min(100, cfg.minSpeakScore))
@@ -664,10 +722,6 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         entry.notable = [entry.notable, '（想说的话：' + observation.line + '，未说）'].filter(Boolean).join(' / ')
       }
       await memory.append(entry)
-      if (isMediaWindow(observation.process, observation.title)) {
-        lastMediaSeenAt = observation.at
-        watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
-      }
       lastError = ''
       return {
         ok: true,

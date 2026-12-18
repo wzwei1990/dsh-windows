@@ -31,6 +31,17 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `companion_watch_window` | 听用户命令指定陪看窗口：`list` 列出可见窗口；`set` + `query`（标题或进程名片段，如“媒体播放器”“Chrome”“微信”）持续观察该窗口（被遮挡时优先用 CUA 窗口截图）；`clear` 恢复默认观察当前前台窗口；`status` 查看当前目标。多个匹配会返回候选让用户确认。 |
 | `companion_set_proactive` | 本次运行临时开关「主动发言」（插件总开关关闭时无效）：开=后台陪看/听电脑声音/主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话；持久化在设置页。 |
 
+### 统一的「电脑陪伴」会话
+
+- 隐藏会话 `windows-companion-voice` 的显示标题统一为 **「电脑陪伴」**（保留原 session id，已授权的 CUA 应用不用重授）。
+- 插件把以下记录以 **notice 上下文消息**（`source.kind = dsh-windows-companion`, `form = notice`）追加到该会话，**只展示、不触发模型轮次**：
+  - `【用户语音】`：麦克风转写
+  - `【陪伴说】`：`companion_emit` 朗读的台词（主动搭话、语音回答、文字会话要求发声）
+  - `【陪伴画面】`：当前陪看目标/媒体窗口的画面观察（场景/活动/注意）
+  - `【电脑声音】`：系统声音回环转写
+- 旧的 `windows-companion` 会话（早期观察测试）不再使用，保留归档不删除。
+- 共享记忆 `companion-events.jsonl` / `WatchLog` 仍保留，供模型回顾与 `companion_recent` 查询。
+
 ## 配置（设置 → 插件 → 插件配置 → 桌面陪伴）
 
 | 字段 | 默认 | 说明 |

@@ -7,6 +7,7 @@ import {
   buildProactivePrompt,
   buildSystemAudioPrompt,
   buildVoicePrompt,
+  appendCompanionRecord,
   ensureCompanionAgent,
   resolveTts,
   sendCompanionPrompt,
@@ -194,7 +195,7 @@ test('ensureCompanionAgent 挂载到同名工作区，并用工作区目录作�
     const handle = await ensureCompanionAgent(ctx, { root, workspaceTitle: '电脑陪伴' })
     assert.ok(handle !== undefined)
     assert.equal(handle.cwd, workspacePath)
-    assert.deepEqual(mentions, [workspacePath, 'title:电脑陪伴 · 语音'])
+    assert.deepEqual(mentions, [workspacePath, 'title:电脑陪伴'])
     assert.deepEqual(attached, ['windows-companion-voice'])
     assert.equal(handle.workspace.title, '电脑陪伴')
     assert.equal(handle.workspace.path, workspacePath)
@@ -202,4 +203,28 @@ test('ensureCompanionAgent 挂载到同名工作区，并用工作区目录作�
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('appendCompanionRecord 以 notice 上下文消息追加到统一会话，不调用 followup', () => {
+  let followed = 0
+  const appended = []
+  const handle = {
+    agent: {
+      followup() { followed += 1 },
+      session: { append: (type, data, options) => { appended.push({ type, data, options }) } },
+    },
+    sessionId: 'windows-companion-voice',
+    cwd: 'C:/tmp/companion',
+  }
+  const ok = appendCompanionRecord(handle, { summary: '  陪看：园林外景  ', text: '画面：池塘荷叶、垂柳' })
+  assert.equal(ok, true)
+  assert.equal(followed, 0)
+  assert.equal(appended.length, 1)
+  assert.equal(appended[0].type, 'user/message')
+  assert.deepEqual(appended[0].options, { surfaceOp: 'append' })
+  assert.equal(appended[0].data.role, 'user')
+  assert.equal(appended[0].data.source.kind, 'dsh-windows-companion')
+  assert.equal(appended[0].data.source.form, 'notice')
+  assert.equal(appended[0].data.source.summary, '陪看：园林外景')
+  assert.match(appended[0].data.content[0].text, /池塘荷叶/)
 })
