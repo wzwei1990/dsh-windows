@@ -5,7 +5,7 @@
  * 失败/未授权/超时由调用方回退到整屏截图。
  */
 
-import { copyFile } from 'node:fs/promises'
+import { copyFile, writeFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { CompanionHandle } from './companion.js'
 import { screenContextFromImage, type ScreenContext } from './screen.js'
@@ -187,6 +187,78 @@ export async function captureWindowViaCua(
   if (tools?.execute === undefined) throw new Error('宿主没有 tools 服务')
   const timeoutMs = Math.max(1000, options.timeoutMs ?? 20_000)
   const outerTimeoutMs = timeoutMs + 5000
+  // DSH 0.3.0-rc.4 起内置 ptc 预设直接暴露原始 cua 工具；优先走 raw cua（无需 run_code，也不会产生 PTC 日志）。
+  // 旧版自定义 ops-ptc 只有嵌套的 cua_run_code；raw 调用若不可达再回退旧路径。
+  let rawStarted = false
+  try {
+    const runRawCua = async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const batch = await tools.execute!({
+        calls: [{
+          type: 'tool-call',
+          id: 'cua-raw-' + method + '-' + Date.now().toString(36),
+          name: 'cua',
+          arguments: JSON.stringify({ method, params }),
+        }],
+        agent: handle.agent as never,
+        signal: AbortSignal.timeout(timeoutMs + 2000),
+      }) as { results?: Array<{ result?: { isError?: boolean; value?: unknown; content?: Array<{ type?: string; text?: string }> } }> }
+      const result = batch.results?.[0]?.result
+      const contentText = (result?.content ?? []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join(' ')
+      if (result === undefined || result.isError === true) throw new Error(contentText || ('cua ' + method + ' 调用失败'))
+      return (result.value !== null && typeof result.value === 'object' ? result.value : {}) as Record<string, unknown>
+    }
+    let app: Record<string, unknown> | undefined
+    if (info.cuaAppId !== undefined && info.cuaAppId !== '') {
+      app = await runRawCua('getApp', { selector: info.cuaAppId })
+      rawStarted = true
+    } else {
+      const appsRaw = await runRawCua('listApps', {})
+      rawStarted = true
+      const apps = (Array.isArray(appsRaw) ? appsRaw : Array.isArray((appsRaw as { value?: unknown }).value) ? (appsRaw as { value: unknown[] }).value : Array.isArray((appsRaw as { apps?: unknown }).apps) ? (appsRaw as { apps: unknown[] }).apps : []) as Array<Record<string, unknown>>
+      const proc = info.process.toLowerCase()
+      let match = apps.find(item => String(item.displayName ?? '').toLowerCase() === proc)
+      if (match === undefined && proc !== '') match = apps.find(item => String(item.displayName ?? '').toLowerCase().includes(proc) || String(item.id ?? '').toLowerCase().includes(proc))
+      if (match === undefined) throw new Error('CUA 找不到应用：' + info.process)
+      app = await runRawCua('getApp', { selector: String(match.id ?? match.displayName ?? '') })
+    }
+    const appHandle = app?.appHandle
+    if (typeof appHandle !== 'string' || appHandle === '') throw new Error('CUA getApp 没有返回 appHandle')
+    const winsRaw = await runRawCua('listWindows', { appHandle })
+    const rawWins = (Array.isArray(winsRaw) ? winsRaw : Array.isArray((winsRaw as { windows?: unknown }).windows) ? (winsRaw as { windows: unknown[] }).windows : []) as Array<Record<string, unknown>>
+    const onScreen = rawWins.filter(row => row.isOnScreen === true)
+    const pool = onScreen.length > 0 ? onScreen : rawWins
+    const norm = (value: unknown): string => String(value ?? '').trim()
+    const area = (row: Record<string, unknown>): number => {
+      const bounds = row.bounds as { width?: unknown; height?: unknown } | undefined
+      return Number(bounds?.width ?? 0) * Number(bounds?.height ?? 0)
+    }
+    let row: Record<string, unknown> | undefined
+    if (info.title !== '') {
+      row = pool.find(item => norm(item.title) === norm(info.title))
+      if (row === undefined) {
+        const needle = norm(info.title).slice(0, 14)
+        row = pool.find(item => needle !== '' && norm(item.title).includes(needle))
+          ?? pool.find(item => norm(item.title) !== '' && norm(info.title).includes(norm(item.title).slice(0, 14)))
+      }
+    }
+    row = row ?? pool.slice().sort((a, b) => area(b) - area(a))[0] ?? rawWins[0]
+    if (row === undefined || typeof row.windowId !== 'string') throw new Error('CUA 没有可用窗口')
+    const shot = await runRawCua('screenshot', { appHandle, windowId: row.windowId })
+    const data = typeof shot.data === 'string' ? shot.data : ''
+    if (data === '') throw new Error('CUA 截图没有返回图像数据')
+    await writeFile(destPath, Buffer.from(data, 'base64'))
+    return await screenContextFromImage(
+      destPath,
+      Number(shot.pixelWidth ?? 0),
+      Number(shot.pixelHeight ?? 0),
+      norm(row.title) !== '' ? norm(row.title) : info.title,
+      info.process,
+      options.maxEdge ?? 1280,
+    )
+  } catch (error) {
+    if (rawStarted) throw error
+    // raw cua 工具不可用（旧预设只有 PTC 嵌套工具）→ 继续走下面的 run_code 路径
+  }
   // 隐藏陪伴会话顶层是通用 PTC 工具 run_code；CUA 的程序入口 cua_run_code 只能作为嵌套工具调用
   // （嵌套的 cua_run_code 程序里才有全局 cua 与 inspect 输出）。
   const cuaProgram = buildCuaCaptureProgram(info)

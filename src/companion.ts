@@ -157,7 +157,11 @@ export async function ensureCompanionAgent(
     }
     agentDefaultModel?: { currentSelection?(): { provider?: string; model?: string; reasoningEffort?: string } | undefined }
     sessionPersistence?: { stat?(id: unknown): Promise<unknown> }
-    agentPresets?: { defaultId?: string; mount?(target: unknown, id?: string): Promise<unknown> }
+    agentPresets?: {
+      defaultId?: string
+      list?(): Promise<unknown>
+      mount?(target: unknown, id?: string): Promise<unknown>
+    }
     workspaceRegistry?: {
       list?(): Array<{ title?: string; path?: string; attachSession?(id: unknown): Promise<void> }>
       resolveByPath?(path: string): Promise<{ title?: string; path?: string; attachSession?(id: unknown): Promise<void> } | undefined>
@@ -249,9 +253,25 @@ export async function ensureCompanionAgent(
     model,
     ...(selection?.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
   }
-  const preset = opts.preset?.trim() !== '' && opts.preset !== undefined
+  let preset = opts.preset?.trim() !== '' && opts.preset !== undefined
     ? opts.preset.trim()
     : host.agentPresets?.defaultId
+  // 新版 DSH 的内置预设改名（如旧 profile 还写着 ops-ptc，但当前只注册了 ptc/standard 等）；
+  // 以运行中的 preset registry 列表为准，避免挂载一个不存在的预设。
+  try {
+    const listed = typeof host.agentPresets?.list === 'function' ? await host.agentPresets.list() : undefined
+    const rows = Array.isArray(listed)
+      ? listed
+      : listed !== null && typeof listed === 'object' && Array.isArray((listed as { presets?: unknown }).presets)
+        ? (listed as { presets: unknown[] }).presets
+        : []
+    const ids = rows.map(row => typeof row === 'string' ? row : (row !== null && typeof row === 'object' ? String((row as { id?: unknown }).id ?? '') : '')).filter(id => id !== '')
+    if (ids.length > 0 && (preset === undefined || !ids.includes(preset))) {
+      preset = ids.includes('ops-ptc') ? 'ops-ptc' : ids.includes('ptc') ? 'ptc' : ids.includes('standard') ? 'standard' : ids[0]
+    }
+  } catch {
+    // 旧版 registry 没有 list 时维持原逻辑
+  }
   const setup = async (agentCtx: unknown): Promise<void> => {
     if (preset !== undefined && host.agentPresets?.mount !== undefined) {
       await host.agentPresets.mount(agentCtx, preset).catch((error: unknown) => {
