@@ -13,4 +13,4 @@ export interface ScreenContext {
 export declare function screenChangeScore(previous: number[], next: number[]): number;
 export declare function captureScreenContext(path: string, maxEdge?: number): Promise<ScreenContext>;
 /** 从已有图片文件（如 CUA 截图）计算 hash + 8x8 灰度网格，构造统一 ScreenContext。 */
-export declare function screenContextFromImage(path: string, width: number, height: number, title: string, process: string): Promise<ScreenContext>;
+export declare function screenContextFromImage(path: string, width: number, height: number, title: string, process: string, maxEdge?: number): Promise<ScreenContext>;

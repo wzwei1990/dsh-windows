@@ -26,6 +26,8 @@ export interface CuaCaptureOptions {
     /** 测试注入用；缺省取当前前台窗口 */
     info?: TargetWindowInfo;
     timeoutMs?: number;
+    /** 交付给多模态模型前的最长边（降采样，减小上传体积与模型延迟） */
+    maxEdge?: number;
 }
 /** 用隐藏陪伴 Agent 的 CUA 能力截当前前台窗口，写入 destPath 并返回统一 ScreenContext。 */
 export declare function captureWindowViaCua(ctx: Context, handle: CompanionHandle, destPath: string, options?: CuaCaptureOptions): Promise<ScreenContext>;

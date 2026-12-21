@@ -12,6 +12,10 @@ import {
   buildVoiceAnswerSystemPrompt,
   buildVoiceAnswerUserPrompt,
   parseObservation,
+  asPlaybackState,
+  asSceneKind,
+  inferSceneKindFromText,
+  inferPlaybackStateFromText,
   parseVoiceAnswer,
 } from '../lib/observer.js'
 
@@ -54,6 +58,18 @@ test('parseObservation 解析 JSON（包括 markdown 代码块），坏输出保
   const bad = parseObservation('not json at all', { window: { title: '', process: '' } })
   assert.equal(bad.line, '')
   assert.equal(bad.speakScore, 0)
+  assert.equal(bad.playbackState, 'unknown')
+  assert.equal(bad.sceneKind, 'unknown')
+  const ended = parseObservation('{"scene":"回到片头","activity":"停在0:00","notable":"","speakScore":10,"line":"","mood":"idle","playbackState":"ended","memory":""}', { window: { title: '媒体播放器', process: 'ApplicationFrameHost' } })
+  assert.equal(ended.playbackState, 'ended')
+  assert.equal(asSceneKind('game'), 'game')
+  assert.equal(inferSceneKindFromText({ scene: '全屏游戏里角色正在战斗，血条见底', activity: '打游戏' }), 'game')
+  assert.equal(inferSceneKindFromText({ scene: '播放器里正在播放一部电影有字幕' }), 'video')
+  assert.equal(inferSceneKindFromText({ scene: 'DeepSeek Harness 对话页面', process: 'chrome', title: 'DSH - Chrome' }), 'other')
+  assert.equal(asPlaybackState('finished'), 'ended')
+  assert.equal(inferPlaybackStateFromText({ activity: '视频播完了，回到片头停在 0:00:00' }), 'ended')
+  assert.equal(inferPlaybackStateFromText({ activity: '暂停在中间，画面没动' }), 'paused')
+  assert.equal(inferPlaybackStateFromText({ activity: '正在播放，镜头切到街景' }), 'playing')
 })
 
 test('analyzeObservation 把截图作为 image attachment 和同步声音文本一起发给快速模型，并清理临时截图', async () => {
@@ -163,11 +179,14 @@ test('语音快速直答 prompt 区分直接回答与 delegate 操作', () => {
     latestObservation: '[14:59:50] 画面：游戏',
     recentSummary: '旧记录',
     watchLog: '[14:59:40] 画面：开场 / [14:59:45] 声音：故事开始了',
+    longTermMemories: '[2026-12-18][偏好] 用户喜欢古建筑',
   })
   assert.match(user, /现在画面里是什么/)
   assert.match(user, /视频对白/)
   assert.match(user, /实时画面/)
   assert.match(user, /故事开始了/)
+  assert.match(user, /长期记忆/)
+  assert.match(user, /用户喜欢古建筑/)
   const parsed = parseVoiceAnswer('{"answer":"现在在打游戏","mood":"happy","delegate":false}')
   assert.equal(parsed.answer, '现在在打游戏')
   assert.equal(parsed.delegate, false)

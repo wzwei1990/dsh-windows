@@ -16,6 +16,8 @@ export declare function activeProcessName(): Promise<string>;
 export declare function activeWindowInfo(): Promise<ActiveWindowInfo>;
 /** 判断一个观察窗口是否属于看视频/媒体场景（用于把陪看时间线限定在视频内容，不混入浏览器/开发页面）。 */
 export declare function isMediaWindow(process: string, title: string): boolean;
+/** 判断一次观察是否真的来自用户指定的陪看窗口（最小化/回退整屏截到其它窗口时不算）。 */
+export declare function isTargetWindowMatch(process: string, title: string, target: TargetWindowInfo): boolean;
 export declare function cuaAppIdForWindow(process: string, title: string): string | undefined;
 /** 按用户命令查询窗口（标题/进程名片段，匹配越精确越靠前；同分时大的窗口优先）。 */
 export declare function resolveWindowQuery(query: string, windows: WindowCandidate[]): TargetWindowInfo[];

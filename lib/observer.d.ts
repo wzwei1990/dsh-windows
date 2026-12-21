@@ -5,6 +5,7 @@
  * 感知 → 轻量判断 → 值得才 companion_emit。重型 CUA Agent 只留给语音问答/操作。
  */
 import type { ScreenContext } from './screen.js';
+import type { SceneKind } from './watch-policy.js';
 export interface ObserverModelConfig {
     provider: string;
     model: string;
@@ -23,10 +24,29 @@ export interface ObservationResult {
     speakScore: number;
     line: string;
     mood: string;
+    playbackState: PlaybackState;
+    sceneKind: SceneKind;
     memory: string;
     audioText: string;
     audioEnergy: string;
 }
+export type PlaybackState = 'playing' | 'paused' | 'ended' | 'unknown';
+export declare function asPlaybackState(value: unknown): PlaybackState;
+export declare function asSceneKind(value: unknown): SceneKind;
+export declare function inferSceneKindFromText(input: {
+    scene?: string;
+    activity?: string;
+    notable?: string;
+    process?: string;
+    title?: string;
+    playbackState?: PlaybackState;
+}): SceneKind;
+/** 模型没给播放状态时的兜底：结合画面描述识别“播完回到片头/结束画面”。 */
+export declare function inferPlaybackStateFromText(input: {
+    scene?: string;
+    activity?: string;
+    notable?: string;
+}): PlaybackState;
 export interface ObserverHostLike {
     llm?: {
         stream?(options: unknown): AsyncIterable<StreamChunkLike>;
@@ -78,6 +98,7 @@ export declare function buildObserverUserPrompt(input: {
     audioText?: string;
     audioEnergy?: string;
     recentSummary?: string;
+    longTermMemories?: string;
     anchorTime?: string;
     screenChange?: string;
     recentObservations?: string;
@@ -105,6 +126,7 @@ export declare function buildVoiceAnswerUserPrompt(input: {
     recentSummary?: string;
     latestObservation?: string;
     watchLog?: string;
+    longTermMemories?: string;
 }): string;
 export declare function parseVoiceAnswer(raw: string, now?: number): VoiceAnswerResult;
 export declare function resolveModelSelection(config: Pick<ObserverModelConfig, 'provider' | 'model'>, host: Pick<ObserverHostLike, 'agentDefaultModel'>): {
@@ -115,6 +137,7 @@ export declare function analyzeObservation(host: ObserverHostLike, config: Obser
     audioText?: string;
     audioEnergy?: string;
     recentSummary?: string;
+    longTermMemories?: string;
     anchorTime?: string;
     screenChange?: string;
     recentObservations?: string;
@@ -131,6 +154,7 @@ export declare function answerVoiceQuestion(host: ObserverHostLike, config: Obse
     recentSummary?: string;
     latestObservation?: string;
     watchLog?: string;
+    longTermMemories?: string;
     signal?: AbortSignal;
     now?: Date;
 }): Promise<VoiceAnswerResult>;

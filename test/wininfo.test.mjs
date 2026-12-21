@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isMediaWindow, resolveWindowQuery } from '../lib/wininfo.js'
+import { isMediaWindow, isTargetWindowMatch, resolveWindowQuery } from '../lib/wininfo.js'
 
 test('resolveWindowQuery 按用户命令匹配标题/进程，标题精确优先，并映射 Windows 媒体播放器 CUA appId', () => {
   const windows = [
@@ -28,4 +28,13 @@ test('isMediaWindow 识别媒体播放器/视频页面，不把普通浏览器�
   assert.equal(isMediaWindow('chrome', '【4K】风景喷泉 - 哔哩哔哩_bilibili'), true)
   assert.equal(isMediaWindow('chrome', 'dsh docker napcat — DeepSeek Harness - Google Chrome'), false)
   assert.equal(isMediaWindow('powershell', '管理员: Windows PowerShell'), false)
+})
+
+test('isTargetWindowMatch 只认用户指定的窗口；最小化回退到 Chrome 时不算陪看目标', () => {
+  const player = { process: 'ApplicationFrameHost', title: '媒体播放器', cuaAppId: 'Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic' }
+  assert.equal(isTargetWindowMatch('ApplicationFrameHost', '媒体播放器', player), true)
+  assert.equal(isTargetWindowMatch('chrome', 'dsh docker napcat — DeepSeek Harness - Google Chrome', player), false)
+  assert.equal(isTargetWindowMatch('ApplicationFrameHost', '设置', player), false)
+  const chromeWindow = { process: 'chrome', title: '哔哩哔哩 - Google Chrome' }
+  assert.equal(isTargetWindowMatch('chrome', '哔哩哔哩 - Google Chrome', chromeWindow), true)
 })

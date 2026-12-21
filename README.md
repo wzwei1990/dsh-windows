@@ -26,21 +26,24 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | --- | --- |
 | `companion_emit` | 把台词交给 `dsh-tts` 朗读 + 按 emotion 触发 `pet_react`，并写入共享记忆。隐藏语音会话回复必须调用；文字会话需要出声/表情时也可调用。 |
 | `companion_recent` | 读取共享陪伴记忆摘要（默认最近 8 条）+ **最近陪看记录**（画面观察 + 视频/游戏声音转写，按时间排列；内存保留最近 160 条/约 12000 字），用于回答“刚才视频讲了什么/之前发生过什么”。 |
+| `companion_memory` | 长期记忆管理（`companion-longterm.json`，最多 400 条）：`list` / `search query` / `remember text [kind=fact|preference]` / `forget id`。长期记忆按当前窗口/话题关键词召回 top 5，注入陪看观察、语音快速回答、隐藏陪伴 Agent 的 prompt；视频播完会把本场 WatchLog 摘要存成一条「共同回忆」；观察模型输出的 `memory` 也会自动沉淀为偏好/印象，重复内容自动合并。 |
 | `companion_status` | 查看主动发言、语音监听、隐藏会话、dsh-tts/ASR 可用性、最近发言/语音和错误。 |
 | `companion_observe` | 手动立即执行一次快速陪看观察（测试用，不改后台间隔）：返回 JSON（scene/activity/notable/speakScore/line/spoke/changeScore），满足评分/冷却/上限会实际 `companion_emit` 发声。 |
 | `companion_watch_window` | 听用户命令指定陪看窗口：`list` 列出可见窗口；`set` + `query`（标题或进程名片段，如“媒体播放器”“Chrome”“微信”）持续观察该窗口（被遮挡时优先用 CUA 窗口截图）；`clear` 恢复默认观察当前前台窗口；`status` 查看当前目标。多个匹配会返回候选让用户确认。 |
+| `companion_watch_policy` | 查看/动态修改陪看场景策略（持久化到 `companion-watch-policy.json`）：默认 `scenes=["video","game"]`，只陪看视频和游戏，其它办公/聊天/开发/普通网页直接安静待机（不截图、不调模型、不记录、不发言）；`set` 可改 `scenes`（video,game,other）、`allowProcesses`、`allowTitles` 白名单；`reset` 恢复默认。 |
 | `companion_set_proactive` | 本次运行临时开关「主动发言」（插件总开关关闭时无效）：开=后台陪看/听电脑声音/主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话；持久化在设置页。 |
 
 ### 统一的「电脑陪伴」会话
 
 - 隐藏会话 `windows-companion-voice` 的显示标题统一为 **「电脑陪伴」**（保留原 session id，已授权的 CUA 应用不用重授）。
-- 插件把以下记录以 **notice 上下文消息**（`source.kind = dsh-windows-companion`, `form = notice`）追加到该会话，**只展示、不触发模型轮次**：
+- 插件只把**有意义的节点**以 notice 消息（`source.kind = dsh-windows-companion`, `form = notice`）追加到该会话，**只展示、不触发模型轮次**：
   - `【用户语音】`：麦克风转写
   - `【陪伴说】`：`companion_emit` 朗读的台词（主动搭话、语音回答、文字会话要求发声）
-  - `【陪伴画面】`：当前陪看目标/媒体窗口的画面观察（场景/活动/注意）
-  - `【电脑声音】`：系统声音回环转写
+  - `【播放结束】`：识别到视频播完后记录一次
+- 逐帧画面观察与电脑声音转写**不再**作为上下文注入写进会话（避免大量“上下文注入”刷屏/膨胀隐藏会话上下文），只保存在 `WatchLog` / `companion-events.jsonl`，供 `companion_recent` 与“刚才视频讲了什么”使用。
 - 旧的 `windows-companion` 会话（早期观察测试）不再使用，保留归档不删除。
 - 共享记忆 `companion-events.jsonl` / `WatchLog` 仍保留，供模型回顾与 `companion_recent` 查询。
+- **播放结束识别**：观察模型输出 `playbackState`（`playing/paused/ended/unknown`，并有画面文字兜底推断）；看到视频播完自动回到片头/停在 0:00，会记录一条 `【播放结束】` 到会话并停止继续记录/点评该静止画面，直到重新开始播放（`playing`）或换目标；状态栏 `watchPlayback.ended` 可查。
 
 ## 配置（设置 → 插件 → 插件配置 → 桌面陪伴）
 

@@ -60,12 +60,14 @@ export function buildVoicePrompt(input: {
   audioContext?: string
   observationSummary?: string
   watchLog?: string
+  longTermMemories?: string
 }): string {
   const persona = input.persona.trim() === '' ? DEFAULT_PERSONA : input.persona.trim()
   const memory = input.memorySummary?.trim() ? input.memorySummary.trim() : '（暂无）'
   const audio = input.audioContext?.trim() ? input.audioContext.trim() : '（当前没有在监听电脑/游戏播放的声音）'
   const observation = input.observationSummary?.trim() ? input.observationSummary.trim() : '（暂无）'
   const watch = input.watchLog?.trim() ? input.watchLog.trim() : '（暂无陪看记录）'
+  const longTerm = input.longTermMemories?.trim() ? input.longTermMemories.trim() : '（暂无长期记忆）'
   const now = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   return `【陪伴人设】${persona}
 
@@ -81,6 +83,11 @@ ${observation}
 
 【最近陪看记录（画面观察 + 视频/游戏声音转写，按时间顺序；用于回答“刚才视频讲了什么”）】
 ${watch}
+
+【长期记忆（用户偏好/事实/共同回忆，只作参考）】
+${longTerm}
+
+长期记忆的正式存储是 dsh-mnemon 的记忆空间 windows-companion（上面只是本地缓存/待同步队列）。当用户问到你记得什么、偏好、共同回忆，或需要记住新的长期偏好/事实时，在回合内调用 companion_memory 工具（它会通过 mnemon_recall/mnemon_remember/mnemon_forget 操作该空间）：先 search 看是否已有同主题旧条目；完全相同就 ack/不重复写，旧偏好被新事实取代时用 update(oldId,text) 先忘旧再写新；全新事实用 remember(text,pendingId?)；结束时如还有本地 pending，可 flush 同步去重。不要编造未检索到的长期记忆。
 
 【用户语音】${input.transcript.trim()}
 

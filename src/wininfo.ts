@@ -74,6 +74,19 @@ export function isMediaWindow(process: string, title: string): boolean {
   return MEDIA_PROCESS_RE.test(process.trim()) || MEDIA_TITLE_RE.test(title)
 }
 
+/** 判断一次观察是否真的来自用户指定的陪看窗口（最小化/回退整屏截到其它窗口时不算）。 */
+export function isTargetWindowMatch(process: string, title: string, target: TargetWindowInfo): boolean {
+  const proc = process.trim().toLowerCase()
+  const targetProc = target.process.trim().toLowerCase()
+  const t = title.trim()
+  const targetTitle = target.title.trim()
+  if (targetTitle !== '' && t === targetTitle) return true
+  if (proc !== targetProc) return false
+  // UWP 应用共用 ApplicationFrameHost 进程，必须同时匹配窗口标题；普通进程按进程名即可。
+  if (targetProc === 'applicationframehost') return targetTitle !== '' && t === targetTitle
+  return true
+}
+
 export function cuaAppIdForWindow(process: string, title: string): string | undefined {
   const proc = process.trim().toLowerCase()
   if (proc === 'microsoft.media.player' || proc === 'media.player' || proc === 'zunemusic') {

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
-import { cleanupCorruptPtcTail, decodeZstdFrames, decodeZstdFramesList, repairCompanionSessionFileSync } from '../lib/session-repair.js'
+import { cleanupCorruptPtcTail, decodeZstdFrames, decodeZstdFramesList, repairCompanionSessionFileSync, trimCompanionNoticesSync } from '../lib/session-repair.js'
 
 const frame = (text) => zstdCompressSync(Buffer.from(text, 'utf8'), { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
 
@@ -64,6 +64,52 @@ test('repairCompanionSessionFileSync 解码多帧、备份并修复损坏会话�
     assert.equal(normalized.removed, 0)
     assert.equal(decodeZstdFramesList(readFileSync(file))[0].toString('utf8'), good.split('\n')[0] + '\n')
     assert.equal(decodeZstdFrames(readFileSync(file)).toString('utf8'), good)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('trimCompanionNoticesSync 只保留最近 N 条 notice，旧记录归档且 seq 连续、其它事件引用同步重映射', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-trim-notices-'))
+  try {
+    const file = join(dir, 'session.v4.jsonl.zstd')
+    const archive = join(dir, 'archive.jsonl')
+    const events = []
+    events.push({ seq: 0, type: 'turn/start', data: { turn: 1 } })
+    events.push({ seq: 1, type: 'session-log-deepseek/delivery-accepted', data: { throughSeq: 0 } })
+    for (let i = 0; i < 205; i += 1) {
+      events.push({
+        seq: events.length,
+        type: 'user/message',
+        data: {
+          role: 'user',
+          id: 'notice-' + i,
+          content: [{ type: 'text', text: '陪看记录 ' + i }],
+          source: { kind: 'dsh-windows-companion', form: 'notice', summary: '陪看 ' + i },
+        },
+        surfaceOp: 'append',
+      })
+    }
+    events.push({ seq: events.length, type: 'session/title', data: { title: '电脑陪伴', messageSeqs: [], source: { kind: 'user' } } })
+    const text = [JSON.stringify({ type: 'session', version: 4, id: 'windows-companion-voice' }), ...events.map(e => JSON.stringify(e))].join('\n') + '\n'
+    writeFileSync(file, Buffer.concat([frame(text.split('\n')[0] + '\n'), frame(text.split('\n').slice(1).join('\n'))]))
+    const result = trimCompanionNoticesSync(file, 200, archive)
+    assert.equal(result.trimmed, true)
+    assert.equal(result.removed, 5)
+    assert.equal(result.kept, 200)
+    const parsed = decodeZstdFrames(readFileSync(file)).toString('utf8').trim().split('\n').map(l => JSON.parse(l))
+    const noticeEvents = parsed.filter(e => e.type === 'user/message')
+    assert.equal(noticeEvents.length, 200)
+    assert.equal(noticeEvents[0].data.content[0].text, '陪看记录 5')
+    assert.equal(noticeEvents[noticeEvents.length - 1].data.content[0].text, '陪看记录 204')
+    const seqs = parsed.slice(1).map(e => e.seq)
+    assert.deepEqual(seqs, seqs.map((_v, i) => i))
+    assert.equal(parsed[2].type, 'session-log-deepseek/delivery-accepted')
+    assert.equal(parsed[2].data.throughSeq, 0)
+    const archived = readFileSync(archive, 'utf8').trim().split('\n')
+    assert.equal(archived.length, 5)
+    assert.match(archived[0], /陪看记录 0/)
+    assert.equal(trimCompanionNoticesSync(file, 200, archive).trimmed, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -26,6 +26,8 @@ companion_recent { limit?: 8 }       # 读当前会话/语音会话共享的近�
 companion_status {}                   # 查看主动发言/语音/隐藏会话/dsh-tts 状态
 companion_observe {}                  # 手动立即做一次快速陪看观察（测试/验收；返回 JSON，可能实际发声）
 companion_watch_window { action: "list"|"set"|"clear"|"status", query?: "标题或进程片段" }  # 听用户命令指定陪看窗口；clear 恢复观察当前前台窗口
+companion_watch_policy { action: "get"|"set"|"reset", scenes?: "video,game,other", allowProcesses?: "Weixin,...", allowTitles?: "标题片段,..." }  # 动态配置哪些场景才陪看；默认只陪看 video+game
+companion_memory { action: "list"|"search"|"remember"|"update"|"forget"|"ack"|"flush", query?, text?, kind?, id?, oldId?, pendingId? }  # 长期记忆（dsh-mnemon 空间 windows-companion）；用户说“记住…/查查你记得什么/忘掉…/你记错了（更新）”时使用
 companion_set_proactive { enabled: true|false }      # 主动发言开关（总开关关闭时无效）：开=后台陪看+听电脑声音+主动搭话；关=只保留语音唤醒提问
 ```
 
@@ -37,6 +39,8 @@ companion_set_proactive { enabled: true|false }      # 主动发言开关（总�
 4. “别听了/安静”：关闭「主动发言」→ 只停后台看画面/听电脑声音/主动搭话，语音提问仍可用；要完全静默则关闭插件总开关「启用桌面陪伴插件」。
 5. “听听电脑/游戏的声音”：主动发言开启即自动附带系统声音回环，无需额外开关。
 6. “看媒体播放器那个窗口 / 看 Chrome / 看微信 / 别固定了”：先 `companion_watch_window({action:"list"})` 查窗口；用户指定后用 `action:"set", query` 设置（多个匹配让用户再确认）；`action:"clear"` 恢复默认看当前前台窗口。不要自己猜或硬编码成媒体播放器。
+7. “只在看视频和打游戏时陪看 / 微信也陪看 / 什么都能陪看 / 恢复默认”：调用 `companion_watch_policy`（默认 `scenes=["video","game"]`；加白名单用 `allowProcesses`/`allowTitles`；其他场景安静待机，不截图不调模型不记录不发言）。
+8. 长期记忆：正式数据在 dsh-mnemon 的记忆空间 `windows-companion`。写入前先 `companion_memory action=search`；完全相同不写/ack；新事实 `action=remember text kind`；旧偏好被更新时 `action=update oldId text kind`（先 forget 旧 id 再 remember 新内容）；用户忘记某条用 `action=forget id`；自动捕获的 pending 条目可用 `action=flush` 检索去重后同步；不要重复堆积互相矛盾的旧版本。
 6. “帮我点一下/关窗口”：使用 DSH 内置 CUA，而不是本插件。
 
 ## 主动陪看（v0.1.14+ 快速观察层）

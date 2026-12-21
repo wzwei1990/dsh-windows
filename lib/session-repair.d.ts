@@ -21,5 +21,18 @@ export interface RepairResult {
     reason?: string;
 }
 export declare function repairCompanionSessionFileSync(file: string): RepairResult;
+export interface NoticeTrimResult {
+    trimmed: boolean;
+    removed: number;
+    kept: number;
+    archivePath?: string;
+    reason?: string;
+}
+/**
+ * 「电脑陪伴」会话的 notice 保留上限：只保留最近 maxNotices 条 dsh-windows-companion notice，
+ * 更早的从会话日志中移除（不进入模型上下文），并在移除前归档到 archivePath（插件本地，不加载给模型）。
+ * 同时保持 DSH 的 header 独立帧格式与事件 seq 连续。
+ */
+export declare function trimCompanionNoticesSync(file: string, maxNotices?: number, archivePath?: string): NoticeTrimResult;
 /** 在 ~/.dsh/sessions 中查找指定隐藏会话的最新 v4 zstd 日志。 */
 export declare function findCompanionSessionFileSync(root: string, sessionId: string): string | undefined;

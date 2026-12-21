@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -130,15 +130,28 @@ export async function screenContextFromImage(
   height: number,
   title: string,
   process: string,
+  maxEdge = 1280,
 ): Promise<ScreenContext> {
   const escaped = path.replace(/'/g, "''")
+  const edge = clampEdge(maxEdge)
   const script = `
 Add-Type -AssemblyName System.Drawing
 $src = [System.Drawing.Image]::FromFile('${escaped}')
+$sw = $src.Width; $sh = $src.Height
+$scale = [Math]::Min(1.0, ${edge} / [Math]::Max($sw, $sh))
+$ow = [int][Math]::Max(1, [Math]::Round($sw * $scale))
+$oh = [int][Math]::Max(1, [Math]::Round($sh * $scale))
+$final = New-Object System.Drawing.Bitmap $ow, $oh
+$fg = [System.Drawing.Graphics]::FromImage($final)
+$fg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+$fg.DrawImage($src, 0, 0, $ow, $oh)
+$fg.Dispose()
+$src.Dispose()
+if ($scale -lt 1.0) { $final.Save('${escaped}.scaled.png', [System.Drawing.Imaging.ImageFormat]::Png) }
 $small = New-Object System.Drawing.Bitmap 8, 8
 $g = [System.Drawing.Graphics]::FromImage($small)
 $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-$g.DrawImage($src, 0, 0, 8, 8)
+$g.DrawImage($final, 0, 0, 8, 8)
 $g.Dispose()
 $grid = @()
 for ($gy = 0; $gy -lt 8; $gy++) {
@@ -148,10 +161,13 @@ for ($gy = 0; $gy -lt 8; $gy++) {
   }
 }
 $small.Dispose()
-$src.Dispose()
-$grid -join ','
+$final.Dispose()
+"$ow,$oh,$scale;" + ($grid -join ',')
 `
   let grid: number[] = []
+  let finalWidth = Math.max(0, Math.round(width))
+  let finalHeight = Math.max(0, Math.round(height))
+  let scaled = false
   try {
     const { stdout } = await run('powershell.exe', [
       '-NoProfile',
@@ -161,17 +177,39 @@ $grid -join ','
       '-Command',
       script,
     ], { windowsHide: true, timeout: 15_000, maxBuffer: 4 * 1024 * 1024 })
-    const values = stdout.trim().split(',').map(value => Math.max(0, Math.min(255, Number(value) || 0)))
+    const trimmed = stdout.trim()
+    const semi = trimmed.indexOf(';')
+    if (semi > 0) {
+      const dims = trimmed.slice(0, semi).split(',')
+      finalWidth = Number(dims[0]) || finalWidth
+      finalHeight = Number(dims[1]) || finalHeight
+      scaled = (Number(dims[2]) || 1) < 1
+    }
+    const values = (semi > 0 ? trimmed.slice(semi + 1) : trimmed).split(',').map(value => Math.max(0, Math.min(255, Number(value) || 0)))
     if (values.length === 64) grid = values
   } catch {
     grid = []
+  }
+  if (scaled) {
+    const scaledPath = path + '.scaled.png'
+    try {
+      // CUA 附件复制过来的临时图可能带只读属性：先解除只读再替换。
+      await chmod(path, 0o666).catch(() => undefined)
+      await unlink(path).catch(() => undefined)
+      await rename(scaledPath, path).catch(async () => {
+        await copyFile(scaledPath, path)
+        await unlink(scaledPath).catch(() => undefined)
+      })
+    } catch {
+      // 缩放图替换失败则保留原图，功能不受影响
+    }
   }
   const bytes = await readFile(path)
   return {
     path,
     hash: createHash('sha256').update(bytes).digest('hex').slice(0, 16),
-    width: Math.max(0, Math.round(width)),
-    height: Math.max(0, Math.round(height)),
+    width: finalWidth,
+    height: finalHeight,
     title,
     process,
     grid,

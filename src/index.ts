@@ -17,7 +17,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { tmpdir } from 'node:os'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
 import { LiveConfig } from './liveconfig.js'
@@ -25,8 +25,8 @@ import { startMicVad } from './mic.js'
 import { startSystemAudioVad } from './loopback.js'
 import { captureScreenContext, screenChangeScore, type ScreenContext } from './screen.js'
 import { captureWindowViaCua } from './cua-capture.js'
-import { analyzeObservation, answerVoiceQuestion, type ObservationResult, type ObserverHostLike } from './observer.js'
-import { activeWindowInfo, isMediaWindow, resolveWindowQuery, scanWindows, type TargetWindowInfo } from './wininfo.js'
+import { analyzeObservation, answerVoiceQuestion, inferPlaybackStateFromText, inferSceneKindFromText, type ObservationResult, type ObserverHostLike } from './observer.js'
+import { activeWindowInfo, isTargetWindowMatch, resolveWindowQuery, scanWindows, type TargetWindowInfo } from './wininfo.js'
 import {
   appendCompanionRecord,
   buildVoicePrompt,
@@ -42,7 +42,9 @@ import {
 import { processAllowed, quietNow } from './decision.js'
 import { MemoryStore, type MemoryEntry } from './memory.js'
 import { WatchLog } from './watchlog.js'
-import { findCompanionSessionFileSync, repairCompanionSessionFileSync } from './session-repair.js'
+import { LongTermStore } from './longterm.js'
+import { findCompanionSessionFileSync, repairCompanionSessionFileSync, trimCompanionNoticesSync } from './session-repair.js'
+import { DEFAULT_WATCH_POLICY, isPolicyWhitelisted, isSceneAllowed, loadWatchPolicySync, normalizeWatchPolicy, prefilterWatchCandidate, saveWatchPolicySync, type WatchPolicy } from './watch-policy.js'
 
 export { Config }
 
@@ -93,6 +95,11 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
   const memory = new MemoryStore(root)
   const watchLog = new WatchLog()
+  const policyFile = join(root, 'companion-watch-policy.json')
+  let watchPolicy: WatchPolicy = loadWatchPolicySync(policyFile)
+  const longTerm = new LongTermStore(root)
+  longTerm.loadSync()
+  const recallLongTerm = (query: string, limit = 5): string => longTerm.format(longTerm.recall(query, { limit }))
   void memory.load().then(() => {
     // 重启后从共享记忆恢复最近观察时间线（文本，不含截图），让陪看理解有连续性。
     observationHistory = memory.entries
@@ -123,6 +130,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastAudioLevelAt = 0
   let lastMediaSeenAt = 0
   let pinnedTarget: TargetWindowInfo | undefined
+  let watchEnded = false
+  let watchHasPlayed = false
+  let lastSceneKind = ''
+  let lastGateReason = ''
   let lastChangeScore = 0
   let lastChangeText = ''
   let lastCaptureMode = ''
@@ -148,6 +159,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       const repaired = repairCompanionSessionFileSync(sessionLog)
       if (repaired.repaired) lastError = `已修复陪伴会话日志：移除 ${repaired.removed ?? 0} 条 turn 外 PTC 记录`
       else if (repaired.reason !== undefined && repaired.reason !== 'session file not found' && repaired.removed === undefined) lastError = '陪伴会话日志检查未完成：' + repaired.reason
+      const trimmed = trimCompanionNoticesSync(sessionLog, 200, join(root, 'companion-notices-archive.jsonl'))
+      if (trimmed.trimmed) lastError = (lastError === '' ? '' : lastError + '；') + `会话 notice 超过上限，已归档移除 ${trimmed.removed} 条旧记录（保留最近 ${trimmed.kept} 条）`
     }
   } catch {
     // 修复失败不阻塞插件加载
@@ -218,42 +231,11 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }
   }
 
-  /** 把一条陪伴记录追加到统一的隐藏陪伴会话（display 标题「电脑陪伴」），只展示不触发模型。 */
-  let unifiedBackfillChecked = false
-  const backfillUnifiedRecords = async (handle: CompanionHandle): Promise<void> => {
-    if (unifiedBackfillChecked) return
-    unifiedBackfillChecked = true
-    const marker = join(root, 'companion-session-records.json')
-    try {
-      const existing = await readFile(marker, 'utf8').catch(() => '')
-      if (existing.trim() !== '') return
-      // 首次启用统一记录：把今天已发生、仍留在记忆里的媒体窗口观察补进「电脑陪伴」会话。
-      await memory.load()
-      const startOfDay = new Date()
-      startOfDay.setHours(0, 0, 0, 0)
-      const rows = memory.recent(60)
-        .filter(item => item.kind === 'observe' && item.at >= startOfDay.getTime() && isMediaWindow(item.process ?? '', item.title ?? ''))
-        .sort((a, b) => a.at - b.at)
-      for (const item of rows) {
-        const time = new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })
-        appendCompanionRecord(handle, {
-          summary: '陪看：' + ((item.scene ?? item.title ?? '视频画面').slice(0, 40)),
-          text: `【陪伴画面】[${time}] ${item.title || item.process || '媒体窗口'}\n画面：${item.scene || '（未描述）'}\n活动：${item.activity || '（未知）'}` + (item.notable === '' || item.notable === undefined ? '' : '\n注意：' + item.notable),
-        })
-      }
-      await writeFile(marker, JSON.stringify({ done: true, at: Date.now(), backfilled: rows.length }) + '\n', 'utf8').catch(() => undefined)
-    } catch {
-      // 首次补录只是增强体验，失败不影响后续实时记录
-    }
-  }
-
+  /** 把一条有意义的陪伴记录（语音问答/实际说的话/播放结束）追加到统一的隐藏陪伴会话；逐帧画面只进 WatchLog/记忆，不再刷屏上下文注入。 */
   const recordCompanion = async (summary: string, text: string): Promise<void> => {
     try {
       const handle = await ensureVoiceAgent()
-      if (handle !== undefined) {
-        await backfillUnifiedRecords(handle)
-        appendCompanionRecord(handle, { summary, text })
-      }
+      if (handle !== undefined) appendCompanionRecord(handle, { summary, text })
     } catch {
       // 会话记录失败不影响陪伴主流程
     }
@@ -325,15 +307,19 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     const firstAvg = values.slice(0, Math.max(1, mid)).reduce((sum, value) => sum + value, 0) / Math.max(1, mid)
     const secondAvg = values.slice(mid).reduce((sum, value) => sum + value, 0) / Math.max(1, values.length - mid)
     const trend = secondAvg > firstAvg * 1.25 ? '上升' : secondAvg < firstAvg * 0.75 ? '下降' : '平稳'
+    const variance = values.reduce((sum, value) => sum + (value - avg) * (value - avg), 0) / values.length
+    const cv = avg > 0.0001 ? Math.sqrt(variance) / avg : 0
+    const silentRatio = values.filter(value => value < 0.005).length / values.length
+    const recentPeaks = audioEvents.filter(item => item.at >= cutoff)
     const guesses: string[] = []
     if (peak > 0.25 && peak > avg * 2.5) guesses.push('有明显音量峰值（可能是音效/音乐爆发）')
-    else if (avg > 0.12) guesses.push('整体较响（可能是持续音乐/战斗音效）')
-    else if (avg < 0.005) guesses.push('很安静')
-    const eventRows = audioEvents
-      .filter(item => item.at >= cutoff)
-      .map(item => '[' + new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false }) + '] 明显音量峰值 ' + item.level.toFixed(2))
+    if (avg > 0.08 && cv < 0.25) guesses.push('声音持续且平稳（可能是背景音乐/BGM/环境音）')
+    if (cv > 0.6 && 1 - silentRatio > 0.2 && recentPeaks.length >= 2) guesses.push('音量忽大忽小且多次峰值（可能是节奏音乐或连续音效）')
+    if (guesses.length === 0 && avg > 0.12) guesses.push('整体较响（可能是持续音乐/战斗音效）')
+    if (avg < 0.005) guesses.push('很安静')
+    const eventRows = recentPeaks.map(item => '[' + new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false }) + '] 明显音量峰值 ' + item.level.toFixed(2))
     const eventText = eventRows.length === 0 ? '' : ' / 能量事件：' + eventRows.join(' ')
-    return `平均 ${avg.toFixed(3)} / 峰值 ${peak.toFixed(3)} / 趋势：${trend} / 推测：${guesses.length === 0 ? '平稳' : guesses.join('、')}${eventText}（0~1，仅能量推测；不含音色/情绪/BGM 分类）`
+    return `平均 ${avg.toFixed(3)} / 峰值 ${peak.toFixed(3)} / 波动系数 ${cv.toFixed(2)} / 静音占比 ${(silentRatio * 100).toFixed(0)}% / 明显峰值 ${recentPeaks.length} 次 / 趋势：${trend} / 推测：${guesses.length === 0 ? '平稳' : guesses.join('、')}${eventText}（0~1，仅能量/节奏启发式；不含音色/情绪/曲风识别）`
   }
 
   const latestObservationSummary = (): string => {
@@ -396,6 +382,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         const screenPath = join(tmpdir(), 'dsh-windows', 'voice-' + Date.now() + '.png')
         try {
           const screen = await captureScreenContext(screenPath, cfg.screenMaxEdge)
+          const screenInfo = screen as ScreenContext & { title?: string }
           const answer = await answerVoiceQuestion(ctx as unknown as ObserverHostLike, {
             provider: cfg.companionProvider,
             model: cfg.companionModel,
@@ -407,6 +394,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
             recentSummary: memory.summary(10),
             latestObservation: latestObservationSummary(),
             watchLog: watchLog.format(8000),
+            longTermMemories: recallLongTerm(transcript + ' ' + (screenInfo.title ?? ''), 5),
           })
           lastObserverError = ''
           if (!answer.delegate && answer.answer.trim() !== '') {
@@ -428,6 +416,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
             audioContext: effectiveProactive() ? recentSystemAudioText(15_000) : '',
             observationSummary: latestObservationSummary(),
             watchLog: watchLog.format(8000),
+            longTermMemories: recallLongTerm(transcript, 5),
           }))
           lastError = ''
         }
@@ -483,10 +472,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           transcript: transcript.slice(0, 800),
           line: '',
         }
-        void memory.append(entry)
-        // 只把“正在看视频/媒体”附近的电脑声音记入陪看时间线，避免把系统提示音/其他场景混进视频回顾。
-        if (lastMediaSeenAt > 0 && Date.now() - lastMediaSeenAt < 180_000) watchLog.add('audio', transcript)
-        await recordCompanion('电脑声音：' + transcript.slice(0, 40), '【电脑声音】' + transcript)
+        // 只在真正处于陪看上下文时记录电脑声音；不再把每段转写作为上下文注入刷进会话。
+        const inWatchContext = pinnedTarget !== undefined || (lastMediaSeenAt > 0 && Date.now() - lastMediaSeenAt < 180_000)
+        if (inWatchContext) {
+          void memory.append(entry)
+          watchLog.add('audio', transcript)
+        }
         lastSystemAudioError = ''
       } catch (error) {
         if (!disposed) lastSystemAudioError = '系统音频处理失败：' + (error instanceof Error ? error.message : String(error))
@@ -581,6 +572,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       speakScore: number
       line: string
       mood: string
+      playbackState: string
       audioText: string
       audioEnergy: string
     }
@@ -608,6 +600,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       if (!processAllowed(windowInfo.process, cfg.allowProcesses, cfg.blockedProcesses)) {
         return { ok: false, message: '当前前台进程被进程规则禁止观察（' + (windowInfo.process || '未知') + '）' }
       }
+      const pre = prefilterWatchCandidate(watchPolicy, windowInfo.process, windowInfo.title)
+      if (!pre.candidate) {
+        lastGateReason = 'prefilter:' + pre.reason
+        lastSceneKind = ''
+        return { ok: false, skipped: 'scene-not-watch', message: '当前窗口不在陪看场景策略内（' + pre.reason + '），安静待机' }
+      }
       pendingFramePath = join(tmpdir(), 'dsh-windows', 'screen-' + now + '.png')
       let screen: ScreenContext | undefined
       // 优先尝试 CUA 窗口截图（隐藏陪伴 Agent 的 cua_run_code 固定程序，不经 LLM 决策）；
@@ -616,18 +614,24 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         const agentHandle = await ensureVoiceAgent()
         if (agentHandle !== undefined) {
           try {
-            screen = await captureWindowViaCua(ctx, agentHandle, pendingFramePath, { info: windowInfo })
+            screen = await captureWindowViaCua(ctx, agentHandle, pendingFramePath, { info: windowInfo, maxEdge: cfg.screenMaxEdge })
             lastCaptureMode = 'cua-window'
             lastCaptureNote = ''
             cuaCaptureBackoffUntil = 0
           } catch (error) {
             lastCaptureNote = 'CUA 窗口截图失败，回退整屏：' + (error instanceof Error ? error.message : String(error))
             // 授权未完成/应用不匹配时不要每次采样都白等：失败后 60 秒内直接用整屏回退。
-            cuaCaptureBackoffUntil = Date.now() + 60_000
+            cuaCaptureBackoffUntil = Date.now() + (pinnedTarget === undefined ? 60_000 : 10_000)
           }
         }
       }
       if (screen === undefined) {
+        if (pinnedTarget !== undefined) {
+          // 用户指定了陪看窗口（例如媒体播放器最小化/关闭）时，CUA 截不到目标不能退回整屏去观察前台 Chrome，
+          // 否则会把别的窗口写成“陪看画面”。目标恢复后下一次采样自动继续；系统声音回环仍照常运行。
+          lastCaptureMode = 'pinned-unavailable'
+          return { ok: false, skipped: 'pinned-unavailable', message: '陪看目标窗口暂不可用（可能最小化或已关闭），等待恢复；不切去观察其它前台窗口' }
+        }
         screen = await captureScreenContext(pendingFramePath, cfg.screenMaxEdge)
         lastCaptureMode = 'screen-fallback'
       }
@@ -661,10 +665,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       lastChangeText = changeText
       const host = ctx as unknown as ObserverHostLike
       const modelConfig = { provider: cfg.companionProvider, model: cfg.companionModel, persona: cfg.persona }
+      const longTermQuery = [windowInfo.title, windowInfo.process, audioText, observationHistory[observationHistory.length - 1]?.scene ?? ''].join(' ')
       const analysisOptions = {
         audioText,
         audioEnergy,
         recentSummary: memory.summary(10),
+        longTermMemories: recallLongTerm(longTermQuery, 5),
         screenChange: changeText,
         recentObservations: observationTimelineText(5),
         deleteScreen: false,
@@ -686,22 +692,81 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       keptFramePath = screen.path
       pendingFramePath = undefined
       if (oldFramePath !== undefined && oldFramePath !== keptFramePath) await unlink(oldFramePath).catch(() => undefined)
-      lastObservation = observation
       lastObserverHash = screen.hash
       lastObserverAudioKey = audioKey
       lastScreenGrid = screen.grid.slice()
+      let playback = observation.playbackState
+      if (playback === 'unknown') playback = inferPlaybackStateFromText(observation)
+      observation.playbackState = playback
+      let sceneKind = observation.sceneKind
+      if (sceneKind === 'unknown') {
+        sceneKind = inferSceneKindFromText({ ...observation, process: observation.process, title: observation.title, playbackState: playback })
+      }
+      observation.sceneKind = sceneKind
+      lastSceneKind = sceneKind
+      const sceneAllowed = isSceneAllowed(watchPolicy, sceneKind) || isPolicyWhitelisted(watchPolicy, observation.process, observation.title)
+      lastGateReason = sceneAllowed ? 'scene-allowed:' + sceneKind : 'scene-blocked:' + sceneKind
+      if (!sceneAllowed) {
+        lastObserverError = ''
+        return { ok: true, skipped: 'scene-not-allowed', changeScore, message: '场景分类为 ' + sceneKind + '，不在陪看策略内，不记录不发言' }
+      }
+      lastObservation = observation
+      if (observation.memory.trim() !== '') {
+        longTerm.remember({
+          text: observation.memory,
+          kind: /喜欢|偏好|不喜欢|爱看|讨厌|最爱|习惯/.test(observation.memory) ? 'preference' : 'observation',
+          title: observation.title || observation.scene.slice(0, 30),
+          tags: [sceneKind],
+          importance: observation.speakScore >= 80 ? 4 : 3,
+          source: 'observer',
+          at: observation.at,
+          pending: true,
+        })
+      }
       observationHistory.push({ at: observation.at, scene: observation.scene, activity: observation.activity, notable: observation.notable })
       while (observationHistory.length > 8) observationHistory.shift()
       lastObserverError = ''
-      const shouldRecordWatch = pinnedTarget !== undefined || isMediaWindow(observation.process, observation.title)
+      const shouldRecordWatch = pinnedTarget !== undefined
+        ? isTargetWindowMatch(observation.process, observation.title, pinnedTarget)
+        : true
+      let justEnded = false
       if (shouldRecordWatch) {
         lastMediaSeenAt = observation.at
-        watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
         const time = new Date(observation.at).toLocaleTimeString('zh-CN', { hour12: false })
-        await recordCompanion(
-          '陪看：' + (observation.scene || observation.title).slice(0, 40),
-          `【陪伴画面】[${time}] ${observation.title || observation.process || '当前窗口'}\n画面：${observation.scene || '（未描述）'}\n活动：${observation.activity || '（未知）'}` + (observation.notable === '' ? '' : '\n注意：' + observation.notable),
-        )
+        if (playback === 'playing') {
+          if (watchEnded) {
+            watchEnded = false
+          }
+          watchHasPlayed = true
+        }
+        let skipRepeatedEndedFrame = false
+        if (playback === 'ended' && watchHasPlayed) {
+          if (!watchEnded) {
+            watchEnded = true
+            justEnded = true
+            await recordCompanion(
+              '播放结束：' + (observation.title || '媒体窗口').slice(0, 40),
+              `【播放结束】[${time}] ${observation.title || observation.process || '媒体窗口'}\n结束画面：${observation.scene || '（未描述）'}\n本段陪看记录 ${watchLog.entries.length} 条；想回顾可以说“刚才视频讲了什么”。`,
+            )
+            const episodeText = watchLog.format(700)
+            longTerm.upsertEpisode({
+              title: observation.title || '共同观看',
+              text: episodeText !== '' ? episodeText : observation.scene,
+              at: observation.at,
+              maxChars: 900,
+            })
+          }
+          skipRepeatedEndedFrame = true
+        } else if (watchEnded) {
+          // 结束后播放器会停在片头/结束画面（模型可能标 paused）；保持“已结束”状态直到重新 playing 或换视频。
+          skipRepeatedEndedFrame = true
+        }
+        if (!skipRepeatedEndedFrame) {
+          watchLog.add('observe', [observation.scene, observation.activity, observation.notable].filter(part => part !== '').join(' / '), observation.at)
+        }
+      } else if (pinnedTarget === undefined) {
+        watchEnded = false
+        watchHasPlayed = false
       }
       // 是否开口：评分阈值 + 冷却 + 每小时上限（采样频率与开口频率解耦）。
       let spoke = false
@@ -711,6 +776,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       if (
         observation.speakScore >= score
         && observation.line.trim() !== ''
+        && (!watchEnded || justEnded)
         && Date.now() - lastSpokeAt >= cooldownMs
         && spokeTimes.length < Math.max(1, cfg.maxSpeaksPerHour)
       ) {
@@ -750,6 +816,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           speakScore: observation.speakScore,
           line: observation.line,
           mood: observation.mood,
+          playbackState: observation.playbackState,
           audioText,
           audioEnergy,
         },
@@ -828,10 +895,108 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         height: lastObservation.height,
       },
       watchLogEntries: watchLog.entries.length,
+      longTermEntries: longTerm.count(),
+      watchPlayback: { ended: watchEnded, hasPlayed: watchHasPlayed },
+      watchPolicy,
+      lastSceneKind: lastSceneKind === '' ? null : lastSceneKind,
+      lastGateReason: lastGateReason === '' ? null : lastGateReason,
       watchTargetMode: pinnedTarget === undefined ? 'foreground' : 'pinned',
       watchTarget: pinnedTarget ?? null,
       lastError: lastError === '' ? null : lastError,
     }
+  }
+
+  const MNEMON_SPACE_NAME = 'windows-companion'
+  interface TurnExecContext { agent?: unknown; signal?: AbortSignal }
+  const nestedToolText = async (exec: TurnExecContext, name: string, args: unknown): Promise<string> => {
+    const tools = (ctx as unknown as { tools?: { execute?(input: unknown): Promise<unknown> } }).tools
+    if (exec.agent === undefined || typeof tools?.execute !== 'function') throw new Error('需要模型在 turn 内调用')
+    const batch = await tools.execute({
+      calls: [{ type: 'tool-call', id: 'companion-' + name + '-' + Date.now().toString(36), name, arguments: JSON.stringify(args) }],
+      agent: exec.agent as never,
+      signal: exec.signal ?? AbortSignal.timeout(20_000),
+    }) as { results?: Array<{ result?: { isError?: boolean; content?: Array<{ type?: string; text?: string }>; value?: unknown } }> }
+    const result = batch.results?.[0]?.result
+    if (result === undefined) throw new Error(name + ' 没有返回结果')
+    const contentText = (result.content ?? []).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+    if (result.isError === true) throw new Error(contentText || (name + ' 调用失败'))
+    return contentText !== '' ? contentText : JSON.stringify(result.value ?? '')
+  }
+  const resolveMnemonSpaceId = async (exec: TurnExecContext): Promise<string> => {
+    const text = await nestedToolText(exec, 'mnemon_memory_bodies', {})
+    let parsed: unknown
+    try { parsed = JSON.parse(text) } catch { parsed = undefined }
+    const items = (parsed as { items?: unknown } | undefined)?.items
+    if (Array.isArray(items)) {
+      const found = items.find(item => item !== null && typeof item === 'object' && (item as { name?: unknown }).name === MNEMON_SPACE_NAME) as { id?: unknown } | undefined
+      if (typeof found?.id === 'string' && found.id !== '') return found.id
+    }
+    // 有些投影会把目录裹成结构化文本，兜底按名字找相邻 id。
+    const match = /"name"\s*:\s*"windows-companion"[\s\S]{0,400}?"id"\s*:\s*"([^"]+)"/.exec(text) ?? /"id"\s*:\s*"([^"]+)"[\s\S]{0,400}?"name"\s*:\s*"windows-companion"/.exec(text)
+    if (match?.[1] !== undefined) return match[1]
+    throw new Error('dsh-mnemon 中找不到名为 windows-companion 的记忆空间')
+  }
+  const normalizeMemoryCompare = (text: string): string => text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+  interface MnemonRecallItem { id?: string; content?: string; text?: string }
+  const parseMnemonRecallItems = (text: string): MnemonRecallItem[] => {
+    try {
+      const parsed = JSON.parse(text) as { results?: unknown; items?: unknown; memories?: unknown }
+      const raw = Array.isArray(parsed.results) ? parsed.results : Array.isArray(parsed.items) ? parsed.items : Array.isArray(parsed.memories) ? parsed.memories : []
+      const out: MnemonRecallItem[] = []
+      for (const item of raw) {
+        if (item === null || typeof item !== 'object') continue
+        const record = item as Record<string, unknown>
+        const content = [record.content, record.text, record.memory, record.insight, record.body].find(value => typeof value === 'string') as string | undefined
+        const id = [record.id, record.insightId, record.memoryId].find(value => typeof value === 'string') as string | undefined
+        if (content !== undefined) out.push({ ...(id === undefined ? {} : { id }), content })
+      }
+      return out
+    } catch {
+      return []
+    }
+  }
+  const recallForDedup = async (exec: TurnExecContext, spaceId: string, query: string): Promise<MnemonRecallItem[]> => {
+    const text = await nestedToolText(exec, 'mnemon_recall', { query: query.slice(0, 300), memoryBodyIds: [spaceId], limit: 5 })
+    return parseMnemonRecallItems(text)
+  }
+  const findDuplicate = (items: MnemonRecallItem[], text: string): MnemonRecallItem | undefined => {
+    const target = normalizeMemoryCompare(text)
+    if (target === '') return undefined
+    return items.find(item => {
+      const candidate = normalizeMemoryCompare(item.content ?? '')
+      if (candidate === '') return false
+      if (candidate === target) return true
+      // 很短的内容才允许互相包含；长摘要只认接近原文，避免误把不同意思合并。
+      const shorter = candidate.length < target.length ? candidate : target
+      const longer = candidate.length < target.length ? target : candidate
+      return shorter.length >= 8 && longer.includes(shorter) && longer.length - shorter.length <= 8
+    })
+  }
+  const flushPendingLongTermToMnemon = async (exec: TurnExecContext, spaceId: string): Promise<number> => {
+    let synced = 0
+    for (const entry of longTerm.pendingEntries().slice(0, 8)) {
+      try {
+        // 写入 mnemon 前先在同一记忆空间检索：近似重复只标记同步，不重复写。
+        const existing = await recallForDedup(exec, spaceId, entry.text)
+        if (findDuplicate(existing, entry.text) !== undefined) {
+          longTerm.markSynced([entry.id])
+          synced += 1
+          continue
+        }
+        await nestedToolText(exec, 'mnemon_remember', {
+          content: entry.text.slice(0, 500),
+          importance: entry.importance,
+          tags: ['companion', entry.kind],
+          memoryBodyId: spaceId,
+        })
+        longTerm.markSynced([entry.id])
+        synced += 1
+      } catch {
+        // 可能是本轮 mnemon recall 配额已用尽或 mnemon 暂不可用：保持 pending，下一轮再同步。
+        break
+      }
+    }
+    return synced
   }
 
   const register = (tool: Parameters<typeof ctx.tools.register>[0]): void => {
@@ -870,9 +1035,147 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       const limit = Math.max(1, Math.min(30, Math.floor(Number(input.limit) || 8)))
       const recent = memory.summary(limit)
       const timeline = watchLog.format(8000)
-      return timeline === ''
-        ? recent
-        : recent + '\n\n【最近陪看记录（画面观察 + 视频/游戏声音转写，按时间顺序）】\n' + timeline
+      const longTermText = longTerm.format(longTerm.list(8))
+      return recent
+        + (timeline === '' ? '' : '\n\n【最近陪看记录（画面观察 + 视频/游戏声音转写，按时间顺序）】\n' + timeline)
+        + (longTermText === '' ? '' : '\n\n【长期记忆（最近/重要）】\n' + longTermText)
+    },
+  }))
+
+  register(defineTool({
+    name: 'companion_memory',
+    description: '管理长期记忆：正式数据在 dsh-mnemon 记忆空间 windows-companion。在模型 turn 内会实际调用 mnemon_recall/mnemon_remember/mnemon_forget，并同步本地缓存。action=list 列出；action=search + query 检索；action=remember + text 记住（写入前会检索同空间，重复则跳过；可带 pendingId 标记本地待同步条目已处理）；action=update + oldId + text 用新版本替换旧记忆（先 mnemon_forget 旧 id 再写新内容）；action=forget + id 删除；action=ack + id 把本地待同步条目标记为已处理（重复/一次性，不写 mnemon）；action=flush 将本地 pending 自动捕获条目检索去重后同步到 mnemon。用户说“记住…/你忘了/查查你对我的记忆/更新记忆”时使用。',
+    parameters: {
+      action: { type: 'string', required: true, description: 'list / search / remember / update / forget / ack / flush' },
+      query: { type: 'string', description: 'search 的检索词' },
+      text: { type: 'string', description: 'remember/update 要记住的内容' },
+      kind: { type: 'string', description: 'remember/update 的类型：fact / preference（可选）' },
+      id: { type: 'string', description: 'forget 要删除的 mnemon 记忆 id；ack 要标记的本地 pending 条目 id' },
+      oldId: { type: 'string', description: 'update 要被替换的旧 mnemon 记忆 id' },
+      pendingId: { type: 'string', description: 'remember/update 处理的是本地 pending 条目时，成功后标记该条目已同步' },
+      limit: { type: 'number', description: 'list/search 最多返回条数（默认 20/5）' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async (args, exec?: unknown) => {
+      const input = args as { action?: string; query?: string; text?: string; kind?: string; id?: string; oldId?: string; pendingId?: string; limit?: number }
+      const action = String(input.action ?? '').trim().toLowerCase()
+      const turnExec = (exec ?? {}) as TurnExecContext
+      const inTurn = turnExec.agent !== undefined
+      let spaceId: string | undefined
+      let spaceError: string | undefined
+      if (inTurn) {
+        try {
+          spaceId = await resolveMnemonSpaceId(turnExec)
+        } catch (error) {
+          spaceError = error instanceof Error ? error.message : String(error)
+        }
+      }
+      const markPending = (pendingId: string | undefined): void => {
+        if (pendingId !== undefined && pendingId !== '') longTerm.markSynced([pendingId])
+      }
+      if (action === 'flush') {
+        if (spaceId === undefined) return JSON.stringify({ ok: false, source: 'local-pending', pending: longTerm.pendingEntries().length, warning: spaceError ?? 'flush 需要在模型 turn 内调用' }, null, 2)
+        const synced = await flushPendingLongTermToMnemon(turnExec, spaceId)
+        return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, spaceId, synced, pending: longTerm.pendingEntries().length }, null, 2)
+      }
+      if (action === 'ack') {
+        const pendingId = String(input.id ?? input.pendingId ?? '').trim()
+        if (pendingId === '') return JSON.stringify({ ok: false, message: 'ack 需要 id（本地 pending 条目 id）' }, null, 2)
+        longTerm.markSynced([pendingId])
+        return JSON.stringify({ ok: true, acked: pendingId, pending: longTerm.pendingEntries().length }, null, 2)
+      }
+      if (action === 'update') {
+        const text = String(input.text ?? '').trim()
+        const oldId = String(input.oldId ?? '').trim()
+        if (text === '') return JSON.stringify({ ok: false, message: 'update 需要 text' })
+        if (oldId === '') return JSON.stringify({ ok: false, message: 'update 需要 oldId（旧的 mnemon 记忆 id，可先 search 获取）' })
+        const kind = input.kind === 'preference' ? 'preference' : 'fact'
+        const importance = kind === 'preference' ? 5 : 4
+        if (spaceId === undefined) return JSON.stringify({ ok: false, source: 'local-pending', message: spaceError ?? 'update 需要在模型 turn 内调用' }, null, 2)
+        try {
+          const forgot = await nestedToolText(turnExec, 'mnemon_forget', { id: oldId, memoryBodyId: spaceId })
+          const remembered = await nestedToolText(turnExec, 'mnemon_remember', { content: text.slice(0, 500), importance, tags: ['companion', kind, 'updated'], memoryBodyId: spaceId })
+          longTerm.remember({ text, kind, importance, source: 'mnemon-mirror' })
+          markPending(input.pendingId)
+          return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, spaceId, replaced: oldId, forgot, result: remembered }, null, 2)
+        } catch (error) {
+          return JSON.stringify({ ok: false, source: 'mnemon', message: '更新 mnemon 记忆失败：' + (error instanceof Error ? error.message : String(error)) }, null, 2)
+        }
+      }
+      if (action === 'remember') {
+        const text = String(input.text ?? '').trim()
+        if (text === '') return JSON.stringify({ ok: false, message: 'remember 需要 text' })
+        const kind = input.kind === 'preference' ? 'preference' : 'fact'
+        const importance = kind === 'preference' ? 5 : 4
+        if (spaceId !== undefined) {
+          try {
+            // 写入前先检索同一空间：完全相同/近似重复就跳过，避免长期记忆越来越多重复条目。
+            let warning: string | undefined
+            try {
+              const existing = await recallForDedup(turnExec, spaceId, text)
+              const duplicate = findDuplicate(existing, text)
+              if (duplicate !== undefined) {
+                longTerm.remember({ text, kind, importance, source: 'mnemon-mirror' })
+                markPending(input.pendingId)
+                return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, spaceId, skipped: 'duplicate', existing: duplicate }, null, 2)
+              }
+            } catch (dedupError) {
+              warning = '去重检索失败（可能本轮召回配额已用尽），继续写入：' + (dedupError instanceof Error ? dedupError.message : String(dedupError))
+            }
+            const mnemonResult = await nestedToolText(turnExec, 'mnemon_remember', {
+              content: text.slice(0, 500),
+              importance,
+              tags: ['companion', kind],
+              memoryBodyId: spaceId,
+            })
+            longTerm.remember({ text, kind, importance, source: 'mnemon-mirror' })
+            markPending(input.pendingId)
+            return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, spaceId, result: mnemonResult, ...(warning === undefined ? {} : { warning }) }, null, 2)
+          } catch (error) {
+            return JSON.stringify({ ok: false, source: 'mnemon', message: '写入 mnemon 失败：' + (error instanceof Error ? error.message : String(error)) }, null, 2)
+          }
+        }
+        const entry = longTerm.remember({ text, kind, importance, source: 'user-command', pending: true })
+        return JSON.stringify({ ok: entry !== undefined, source: 'local-pending', entry: entry ?? null, warning: spaceError ?? (inTurn ? undefined : '不在模型 turn 内：只写本地缓存，稍后同步 mnemon') }, null, 2)
+      }
+      if (action === 'forget') {
+        const id = String(input.id ?? '').trim()
+        if (id === '') return JSON.stringify({ ok: false, message: 'forget 需要 id' })
+        const localForgot = longTerm.forget(id)
+        if (spaceId !== undefined) {
+          try {
+            const mnemonResult = await nestedToolText(turnExec, 'mnemon_forget', { id, memoryBodyId: spaceId })
+            return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, id, localForgot, result: mnemonResult }, null, 2)
+          } catch (error) {
+            return JSON.stringify({ ok: localForgot, source: 'local-pending', id, warning: 'mnemon 删除失败：' + (error instanceof Error ? error.message : String(error)) }, null, 2)
+          }
+        }
+        return JSON.stringify({ ok: localForgot, source: 'local-pending', id, warning: spaceError ?? '不在模型 turn 内：只删了本地缓存' }, null, 2)
+      }
+      if (action === 'search') {
+        const query = String(input.query ?? '').trim()
+        const limit = Math.max(1, Math.min(30, Number(input.limit) || 5))
+        if (spaceId !== undefined) {
+          try {
+            const mnemonResult = await nestedToolText(turnExec, 'mnemon_recall', { query, memoryBodyIds: [spaceId], limit })
+            return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, spaceId, mnemon: mnemonResult, localCache: longTerm.recall(query, { limit }), pending: longTerm.pendingEntries().length }, null, 2)
+          } catch (error) {
+            return JSON.stringify({ ok: true, source: 'local-cache', warning: 'mnemon 检索失败，回退本地缓存：' + (error instanceof Error ? error.message : String(error)), memories: longTerm.recall(query, { limit }) }, null, 2)
+          }
+        }
+        return JSON.stringify({ ok: true, source: 'local-cache', warning: spaceError, memories: longTerm.recall(query, { limit }) }, null, 2)
+      }
+      if (spaceId !== undefined) {
+        try {
+          const mnemonResult = await nestedToolText(turnExec, 'mnemon_recall', { query: '用户偏好 习惯 重要事实 共同回忆', memoryBodyIds: [spaceId], limit: Math.max(1, Math.min(30, Number(input.limit) || 10)) })
+          return JSON.stringify({ ok: true, source: 'mnemon', space: MNEMON_SPACE_NAME, spaceId, mnemon: mnemonResult, localPending: longTerm.pendingEntries().length }, null, 2)
+        } catch (error) {
+          return JSON.stringify({ ok: true, source: 'local-cache', warning: 'mnemon 读取失败，回退本地缓存：' + (error instanceof Error ? error.message : String(error)), memories: longTerm.list(Number(input.limit) || 20) }, null, 2)
+        }
+      }
+      const rows = longTerm.list(Math.max(1, Math.min(100, Number(input.limit) || 20)))
+      return JSON.stringify({ ok: true, source: 'local-cache', total: longTerm.count(), pending: longTerm.pendingEntries().length, warning: spaceError, memories: rows }, null, 2)
     },
   }))
 
@@ -912,6 +1215,43 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }))
 
   register(defineTool({
+    name: 'companion_watch_policy',
+    description: '查看/动态修改陪看场景策略（默认只陪看 video 视频 + game 游戏，其他办公/聊天/浏览器普通页面安静待机）。action=get 查看；action=set 可传 scenes（逗号分隔：video,game,other）、allowProcesses（逗号分隔的进程名白名单，如 Weixin）、allowTitles（逗号分隔的窗口标题片段白名单）；action=reset 恢复默认。例如用户说“以后只在看视频和打游戏时陪看”就 set scenes="video,game"；“微信也陪看”就加 allowProcesses="Weixin"；“什么都能陪看”就 scenes="video,game,other"。',
+    parameters: {
+      action: { type: 'string', required: true, description: 'get / set / reset' },
+      scenes: { type: 'string', description: '陪看场景，逗号分隔：video,game,other（set 可选）' },
+      allowProcesses: { type: 'string', description: '额外允许的进程名，逗号分隔（set 可选）' },
+      allowTitles: { type: 'string', description: '额外允许的窗口标题片段，逗号分隔（set 可选）' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => false,
+    execute: async (args) => {
+      const input = args as { action?: string; scenes?: string; allowProcesses?: string; allowTitles?: string }
+      const action = String(input.action ?? '').trim().toLowerCase()
+      const split = (value: string | undefined): string[] | undefined => value === undefined ? undefined : value.split(/[,，\s]+/).map(item => item.trim()).filter(item => item !== '')
+      if (action === 'reset') {
+        watchPolicy = normalizeWatchPolicy(DEFAULT_WATCH_POLICY)
+        saveWatchPolicySync(policyFile, watchPolicy)
+        return JSON.stringify({ ok: true, watchPolicy }, null, 2)
+      }
+      if (action === 'set') {
+        const patch: { scenes?: string[]; allowProcesses?: string[]; allowTitles?: string[] } = {}
+        const scenes = split(input.scenes)
+        const allowProcesses = split(input.allowProcesses)
+        const allowTitles = split(input.allowTitles)
+        if (scenes !== undefined) patch.scenes = scenes
+        if (allowProcesses !== undefined) patch.allowProcesses = allowProcesses
+        if (allowTitles !== undefined) patch.allowTitles = allowTitles
+        watchPolicy = normalizeWatchPolicy(patch, watchPolicy)
+        saveWatchPolicySync(policyFile, watchPolicy)
+        lastGateReason = 'policy-updated'
+        return JSON.stringify({ ok: true, watchPolicy }, null, 2)
+      }
+      return JSON.stringify({ ok: true, watchPolicy, lastSceneKind: lastSceneKind === '' ? null : lastSceneKind, lastGateReason: lastGateReason === '' ? null : lastGateReason }, null, 2)
+    },
+  }))
+
+  register(defineTool({
     name: 'companion_watch_window',
     description: '查看/设置陪看的目标窗口（听用户命令，不再硬编码媒体播放器）。action=list 列出当前可见未最小化窗口；action=set + query（窗口标题或进程名片段，如“媒体播放器”“Chrome”“微信”）指定之后持续观察的窗口（被遮挡时优先用 CUA 窗口截图）；action=clear 恢复默认观察当前前台窗口；action=status 查看当前目标。',
     parameters: {
@@ -928,6 +1268,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       }
       if (action === 'clear') {
         pinnedTarget = undefined
+        watchEnded = false
+        watchHasPlayed = false
         return JSON.stringify({ ok: true, mode: 'foreground', message: '已恢复默认：观察当前前台窗口' }, null, 2)
       }
       if (action === 'list') {
@@ -959,6 +1301,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           }, null, 2)
         }
         pinnedTarget = matches[0]
+        watchEnded = false
+        watchHasPlayed = false
         return JSON.stringify({ ok: true, mode: 'pinned', target: pinnedTarget, message: '已设置陪看目标窗口：' + pinnedTarget.title }, null, 2)
       }
       return 'action 必须是 list / set / clear / status'
@@ -1000,8 +1344,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   if (current().enabled) {
     void (async () => {
       await memory.load()
-      const handle = await ensureVoiceAgent()
-      if (handle !== undefined && !disposed) await backfillUnifiedRecords(handle)
+      await ensureVoiceAgent()
     })().catch(() => undefined)
   }
 
