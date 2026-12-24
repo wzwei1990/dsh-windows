@@ -40,6 +40,19 @@
             kind: 'boolean',
             hint: '只在插件总开关开启时生效。开：后台定时截屏 + 系统声音回环（游戏/视频声），快速多模态模型同步理解「画面+声音」，值得就主动说话。关：不截屏、不听电脑声音、不主动说话；你说话仍可通过麦克风语音唤醒（实时看画面后回答）。总开关关闭时则全部停止。',
           },
+          { section: '语音唤醒' },
+          {
+            key: 'voiceEnabled',
+            label: '允许用 dsh-tts 朗读回复',
+            kind: 'boolean',
+          },
+          {
+            key: 'wakeWord',
+            label: '语音唤醒词（默认「小鲸鱼」；逗号分隔多个别名；留空 = 任意语音直接当提问）',
+            kind: 'text',
+            placeholder: '小鲸鱼',
+            hint: '待机时先叫唤醒词进入「已唤醒」状态，之后可以直接连续说话无需反复叫；说「关闭 / 退下 / 闭嘴 / 别说了 / 不用了 / 安静 / 拜拜」等简短退出词后回到待机，需要再次叫唤醒词。',
+          },
           { section: '快速陪看节奏' },
           {
             key: 'proactiveIntervalSeconds',
@@ -78,6 +91,26 @@
             kind: 'text',
             placeholder: '00:00-08:00',
           },
+          { section: '陪看场景策略' },
+          {
+            key: 'watchScenes',
+            label: '陪看场景（逗号分隔：video = 视频、game = 游戏、other = 其他；默认 video,game；留空 = 不陪看任何场景）',
+            kind: 'text',
+            placeholder: 'video,game',
+            hint: '默认只陪看视频和游戏，其它办公/聊天/开发/普通网页直接安静待机（不截图、不调模型、不记录、不发言）。',
+          },
+          {
+            key: 'watchAllowProcesses',
+            label: '额外允许观察的进程（逗号分隔，如 Weixin；命中后即使场景不在白名单也允许观察）',
+            kind: 'text',
+            placeholder: 'Weixin',
+          },
+          {
+            key: 'watchAllowTitles',
+            label: '额外允许观察的窗口标题片段（逗号分隔）',
+            kind: 'text',
+            placeholder: '哔哩哔哩',
+          },
           { section: '模型与人设' },
           {
             key: 'companionProvider',
@@ -97,7 +130,7 @@
           { section: '语音与记忆' },
           {
             key: 'voiceDevice',
-            label: '麦克风设备名（留空自动选）',
+            label: '麦克风设备名（留空自动枚举 DirectShow 设备并选第一个；需要固定设备时填写完整设备名，如「麦克风阵列 (Realtek(R) Audio)」）',
             kind: 'text',
           },
           {

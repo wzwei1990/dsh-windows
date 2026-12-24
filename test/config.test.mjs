@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Config, DEFAULT_CONFIG, matchesWakeWord, parseSettingList } from '../lib/config.js'
 
@@ -35,10 +36,11 @@ test('旧配置里的废弃字段不会让新 schema 崩溃', () => {
 })
 
 test('语音唤醒词配置：留空=任意语音直接提问，配置后仅包含唤醒词的转写触发', () => {
-  assert.equal(DEFAULT_CONFIG.wakeWord, '小鲸鱼')
+  assert.equal(DEFAULT_CONFIG.wakeWord, '小鲸鱼,小金鱼,小京鱼')
   assert.equal(matchesWakeWord('随便说一句话', ''), true)
   assert.equal(matchesWakeWord('随便说一句话', '  '), true)
   assert.equal(matchesWakeWord('随便说一句话', DEFAULT_CONFIG.wakeWord), false)
+  assert.equal(matchesWakeWord('小金鱼，你好。', DEFAULT_CONFIG.wakeWord), true)
   assert.equal(matchesWakeWord('旁边人在聊天', '小鲸鱼'), false)
   assert.equal(matchesWakeWord('小鲸鱼，现在几点了', '小鲸鱼'), true)
   assert.equal(matchesWakeWord('HEY Whale 帮我看看', '小鲸鱼, hey whale'), true)
@@ -50,4 +52,14 @@ test('陪看场景策略设置字段默认值：只陪看 video，game', () => {
   assert.equal(DEFAULT_CONFIG.watchScenes, 'video,game')
   assert.equal(DEFAULT_CONFIG.watchAllowProcesses, '')
   assert.equal(DEFAULT_CONFIG.watchAllowTitles, '')
+})
+
+test('设置页客户端字段覆盖 Config 全部字段（含唤醒词、朗读和陪看策略）', () => {
+  const src = readFileSync(new URL('../client/index.js', import.meta.url), 'utf8')
+  for (const key of Object.keys(Config.dict)) {
+    assert.ok(src.includes("key: '" + key + "'"), '设置页缺少字段: ' + key)
+  }
+  for (const key of ['wakeWord', 'voiceEnabled', 'watchScenes', 'watchAllowProcesses', 'watchAllowTitles']) {
+    assert.ok(src.includes("key: '" + key + "'"), '设置页缺少新增字段: ' + key)
+  }
 })

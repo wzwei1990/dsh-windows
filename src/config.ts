@@ -71,7 +71,7 @@ export const DEFAULT_CONFIG: Config = {
   companionModel: '',
   persona: DEFAULT_PERSONA,
   voiceEnabled: true,
-  wakeWord: '小鲸鱼',
+  wakeWord: '小鲸鱼,小金鱼,小京鱼',
   watchScenes: 'video,game',
   watchAllowProcesses: '',
   watchAllowTitles: '',
@@ -110,7 +110,7 @@ export const Config = z.object({
   voiceEnabled: z.boolean().default(DEFAULT_CONFIG.voiceEnabled)
     .description('是否允许用 dsh-tts 朗读回复（默认开）').volatile(),
   wakeWord: z.string().default(DEFAULT_CONFIG.wakeWord)
-    .description('语音唤醒词（逗号分隔多个，默认「小鲸鱼」；留空=不启用唤醒词，任何语音直接当提问）。叫醒后可以连续对话，说「关闭/退下/闭嘴」等退出词后重新待机').volatile(),
+    .description('语音唤醒词（逗号分隔多个，默认「小鲸鱼,小金鱼,小京鱼」以容忍同音识别；留空=不启用唤醒词，任何语音直接当提问）。叫醒后可以连续对话，说「关闭/退下/闭嘴」等退出词后重新待机').volatile(),
   watchScenes: z.string().default(DEFAULT_CONFIG.watchScenes)
     .description('陪看场景白名单，逗号分隔：video（视频）、game（游戏）、other（其他）；留空=不陪看任何场景').volatile(),
   watchAllowProcesses: z.string().default(DEFAULT_CONFIG.watchAllowProcesses)
