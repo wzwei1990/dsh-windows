@@ -30,6 +30,8 @@ export interface MicVadOptions {
   device?: string
   threshold?: number
   silenceMs?: number
+  /** 最短有效发声时长（毫秒）；短噪声不写入/不回调 ASR；默认 250，0=不限制 */
+  minVoicedMs?: number
   /** 检测到开始说话（用于打断正在播放的 TTS） */
   onSpeechStart?: () => void
   /** 说完一段后回调 wav 路径 */
@@ -97,6 +99,7 @@ export function startMicVad(options: MicVadOptions): MicVadHandle {
   let pending = Buffer.alloc(0)
   let speech = Buffer.alloc(0)
   let speechMs = 0
+  let voicedMs = 0
   let stopped = false
   let running = true
   let stderrText = ''
@@ -104,9 +107,11 @@ export function startMicVad(options: MicVadOptions): MicVadHandle {
 
   const handleFrame = (frame: Buffer): void => {
     const level = rms16le(frame)
+    const threshold = options.threshold ?? 0.015
+    const minVoicedMs = Math.max(0, options.minVoicedMs ?? 250)
     try { options.onLevel?.(level, Date.now()) } catch { /* 忽略状态回调异常 */ }
     const result = vadStep(vad, level, FRAME_MS, {
-      threshold: options.threshold ?? 0.015,
+      threshold,
       silenceMs: options.silenceMs ?? 800,
     })
     vad = result.state
@@ -114,25 +119,31 @@ export function startMicVad(options: MicVadOptions): MicVadHandle {
       try { options.onSpeechStart?.() } catch { /* 忽略打断回调异常 */ }
       speech = Buffer.from(frame)
       speechMs = FRAME_MS
+      voicedMs = level >= threshold ? FRAME_MS : 0
       return
     }
     if (vad.speaking) {
       speech = Buffer.concat([speech, frame])
       speechMs += FRAME_MS
+      if (level >= threshold) voicedMs += FRAME_MS
       if (speechMs >= 20_000) {
         speechMs = 0
       }
       return
     }
     if (result.ended && speech.length > 0) {
+      const enough = voicedMs >= minVoicedMs
       const path = join(tmpdir(), 'dsh-windows', 'mic-seg-' + Date.now() + '.wav')
       const wav = wavOf(speech)
       speech = Buffer.alloc(0)
-      void mkdir(dirname(path), { recursive: true })
-        .then(() => writeFile(path, wav))
-        .then(() => options.onSegment(path, speechMs))
-        .catch(() => undefined)
+      if (enough) {
+        void mkdir(dirname(path), { recursive: true })
+          .then(() => writeFile(path, wav))
+          .then(() => options.onSegment(path, speechMs))
+          .catch(() => undefined)
+      }
       speechMs = 0
+      voicedMs = 0
     }
   }
 

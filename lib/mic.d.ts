@@ -2,6 +2,8 @@ export interface MicVadOptions {
     device?: string;
     threshold?: number;
     silenceMs?: number;
+    /** 最短有效发声时长（毫秒）；短噪声不写入/不回调 ASR；默认 250，0=不限制 */
+    minVoicedMs?: number;
     /** 检测到开始说话（用于打断正在播放的 TTS） */
     onSpeechStart?: () => void;
     /** 说完一段后回调 wav 路径 */

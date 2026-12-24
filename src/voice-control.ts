@@ -34,3 +34,10 @@ export function isSleepCommand(transcript: string, wakeSetting: string): boolean
   core = core.replace(/(吧|了|啊|啦|呀|嘛|哦|咯)+$/g, '')
   return SLEEP_CORES.has(core)
 }
+
+/** 已唤醒状态下，距离上次语音超过 timeoutSeconds 秒则应自动回到待机；0=不自动休眠。 */
+export function shouldAutoSleep(now: number, lastVoiceAt: number, timeoutSeconds: number): boolean {
+  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) return false
+  if (!Number.isFinite(lastVoiceAt) || lastVoiceAt <= 0) return false
+  return now - lastVoiceAt >= timeoutSeconds * 1000
+}

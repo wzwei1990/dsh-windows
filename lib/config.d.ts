@@ -37,8 +37,14 @@ export interface Config {
     persona: string;
     /** 是否允许朗读回复（dsh-tts）。 */
     voiceEnabled: boolean;
+    /** 麦克风聆听开关（独立于后台主动陪看）：开=采集麦克风并等待唤醒词/连续对话；关=不采集、不转写、不响应语音。只在总开关 enabled 开启时生效。 */
+    voiceListenEnabled: boolean;
     /** 语音唤醒词（逗号分隔；留空=任意语音都直接当提问，不要求唤醒词）。 */
     wakeWord: string;
+    /** 送入 ASR 前要求的最短有效发声时长（毫秒）；过滤咳嗽/短噪声，0=不限制。 */
+    voiceMinVoicedMs: number;
+    /** 唤醒后无语音自动回到待机的秒数；0=不自动休眠。 */
+    voiceAwakeTimeoutSeconds: number;
     /** 陪看场景白名单（逗号分隔：video/game/other；留空=不陪看任何场景）。 */
     watchScenes: string;
     /** 陪看额外进程白名单（逗号分隔，如 Weixin）；命中后允许观察。 */
@@ -67,7 +73,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    voiceListenEnabled: z<boolean, boolean, "volatile-defined">;
     wakeWord: z<string, string, "volatile-defined">;
+    voiceMinVoicedMs: z<number, number, "volatile-defined">;
+    voiceAwakeTimeoutSeconds: z<number, number, "volatile-defined">;
     watchScenes: z<string, string, "volatile-defined">;
     watchAllowProcesses: z<string, string, "volatile-defined">;
     watchAllowTitles: z<string, string, "volatile-defined">;
@@ -90,7 +99,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    voiceListenEnabled: z<boolean, boolean, "volatile-defined">;
     wakeWord: z<string, string, "volatile-defined">;
+    voiceMinVoicedMs: z<number, number, "volatile-defined">;
+    voiceAwakeTimeoutSeconds: z<number, number, "volatile-defined">;
     watchScenes: z<string, string, "volatile-defined">;
     watchAllowProcesses: z<string, string, "volatile-defined">;
     watchAllowTitles: z<string, string, "volatile-defined">;

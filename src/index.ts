@@ -21,7 +21,7 @@ import { existsSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Config, matchesWakeWord, resolveConfig, type Config as ConfigShape } from './config.js'
-import { isSleepCommand, stripWakeWords } from './voice-control.js'
+import { isSleepCommand, shouldAutoSleep, stripWakeWords } from './voice-control.js'
 import { LiveConfig } from './liveconfig.js'
 import { startMicVad } from './mic.js'
 import { startSystemAudioVad } from './loopback.js'
@@ -166,6 +166,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let voiceHandleStarting: Promise<CompanionHandle | undefined> | undefined
   let voiceListener: { stop: () => void; device?: string } | undefined
   let voiceListenerDevice = ''
+  let voiceListenerMinMs = 0
   let voiceRetryAt = 0
   let systemAudioListener: { stop: () => void } | undefined
   let systemAudioRetryAt = 0
@@ -205,9 +206,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     return cfg.enabled && (runtimeProactive ?? cfg.proactiveEnabled)
   }
   const effectiveVoiceListen = (): boolean => {
-    // 总开关开启后麦克风语音监听待命（支持语音唤醒/语音提问）；
-    // 主动发言只控制后台“看画面 + 听电脑声音 + 主动搭话”。
-    return current().enabled
+    // 总开关 + 独立的麦克风聆听开关都开启时才监听；主动发言只控制后台看画面/听电脑声音/主动搭话。
+    const cfg = current()
+    return cfg.enabled && cfg.voiceListenEnabled
   }
   const effectiveSystemAudioListen = (): boolean => {
     // 开=一并开启；关=全部静默（不截屏、不听电脑声音、不监听麦克风）。
@@ -476,11 +477,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }).catch(() => undefined)
   }
 
-  const startVoiceListener = (device: string): void => {
+  const startVoiceListener = (device: string, minVoicedMs: number): void => {
     if (voiceListener !== undefined) return
     let listener: ReturnType<typeof startMicVad> | undefined
     listener = startMicVad({
       ...(device.trim() === '' ? {} : { device: device.trim() }),
+      minVoicedMs,
       onSpeechStart: () => {
         // 没配唤醒词或已经唤醒时：说话即打断 TTS。
         // 待机且配了唤醒词时，等 ASR 确认命中唤醒词后再在 handleVoiceSegment 里打断，避免旁人说话/电视声一响就静音。
@@ -503,6 +505,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     if (listener.isRunning()) {
       voiceListener = listener
       voiceListenerDevice = device.trim()
+      voiceListenerMinMs = minVoicedMs
       lastError = ''
     } else {
       listener.stop()
@@ -611,6 +614,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     try { voiceListener.stop() } catch { /* 忽略停止异常 */ }
     voiceListener = undefined
     voiceListenerDevice = ''
+    voiceListenerMinMs = 0
     voiceRetryAt = 0
     voiceAwake = false
   }
@@ -624,8 +628,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       return
     }
     const device = cfg.voiceDevice
-    if (voiceListener !== undefined && voiceListenerDevice !== device.trim()) stopVoiceListener()
-    if (voiceListener === undefined && Date.now() >= voiceRetryAt) startVoiceListener(device)
+    const minVoicedMs = Math.max(0, Math.round(Number(cfg.voiceMinVoicedMs) || 0))
+    if (voiceListener !== undefined && (voiceListenerDevice !== device.trim() || voiceListenerMinMs !== minVoicedMs)) stopVoiceListener()
+    if (voiceListener === undefined && Date.now() >= voiceRetryAt) startVoiceListener(device, minVoicedMs)
   }
 
   interface ObservationRunResult {
@@ -920,6 +925,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       proactiveOverride: runtimeProactive ?? null,
       proactiveEffective: effectiveProactive(),
       voiceEnabled: cfg.voiceEnabled,
+      voiceListenEnabled: cfg.voiceListenEnabled,
       wakeWord: cfg.wakeWord,
       voiceListening: voiceListener !== undefined,
       voiceAwake,
@@ -1391,7 +1397,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
 
   register(defineTool({
     name: 'companion_set_proactive',
-    description: '本次运行临时开关「主动发言」（插件总开关关闭时无效）。开=后台陪看：截屏+听电脑声音+值得时主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话。持久化请到设置页改“主动发言”并保存。',
+    description: '本次运行临时开关「主动发言 / 后台陪看」（插件总开关关闭时无效）。开=后台陪看：截屏+听电脑声音+值得时主动搭话；关=不后台看/听/不主动说话（麦克风语音提问是否可用取决于设置页「语音聆听」开关）。持久化请到设置页改“主动发言”并保存。',
     parameters: {
       enabled: { type: 'boolean', required: true, description: 'true=开启主动发言，false=关闭（默认关闭）' },
     },
@@ -1415,6 +1421,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     if (disposed) return
     reconcileVoiceListener()
     reconcileSystemAudioListener()
+    if (voiceAwake) {
+      const cfgNow = current()
+      if (shouldAutoSleep(Date.now(), lastVoiceAt, cfgNow.voiceAwakeTimeoutSeconds)) voiceAwake = false
+    }
     void tickProactive()
   }, 1000)
   const timer = housekeeping as unknown as { unref?: () => void }

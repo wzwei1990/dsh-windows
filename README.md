@@ -63,7 +63,10 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `companionProvider` / `companionModel` | 空 | 隐藏语音陪伴会话的模型；留空跟随 DSH 默认模型 |
 | `persona` | 内置 | 陪伴人设 |
 | `voiceDevice` | 空 | 麦克风设备名（留空自动选） |
+| `voiceListenEnabled` | `true` | 麦克风聆听开关（独立于主动发言；只在总开关 `enabled` 开启时生效）：开=采集麦克风、待机等唤醒词、支持连续对话；关=完全不采集麦克风、不送 ASR、不响应语音。设置页在总开关关闭或此开关关闭时会自动置灰下级语音选项 |
 | `wakeWord` | `小鲸鱼,小金鱼,小京鱼` | 语音唤醒词（逗号分隔多个，默认含同音别名以容忍 ASR 把“小鲸鱼”识别成“小金鱼/小京鱼”）：叫到唤醒词后进入连续对话（之后说话直接提问，不用每次再叫）；说「关闭 / 退下 / 闭嘴 / 别说了 / 不用了 / 安静 / 拜拜」等简短退出词后重新待机，需再次叫唤醒词。**留空 = 不要求唤醒词，任何语音直接当提问**。待机时未命中唤醒词的语音只记入 `lastWakeIgnoredTranscript` 诊断，不进记忆/会话 |
+| `voiceMinVoicedMs` | `250` | 送入 ASR 前要求的最短有效发声时长（毫秒）；过滤咳嗽/碰撞等短噪声，减少无意义 ASR 调用；0=不限制 |
+| `voiceAwakeTimeoutSeconds` | `60` | 唤醒后连续对话多少秒没有语音就自动回到待机；0=不自动休眠 |
 | `watchScenes` | `video,game` | 陪看场景白名单（逗号分隔：`video`/`game`/`other`；留空=不陪看任何场景）。可在设置页直接改，也可用 `companion_watch_policy` 工具 |
 | `watchAllowProcesses` | 空 | 陪看额外进程白名单（逗号分隔，如 `Weixin`）；命中后允许观察 |
 | `watchAllowTitles` | 空 | 陪看额外窗口标题白名单（逗号分隔）；命中后允许观察 |

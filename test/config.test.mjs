@@ -54,6 +54,11 @@ test('陪看场景策略设置字段默认值：只陪看 video，game', () => {
   assert.equal(DEFAULT_CONFIG.watchAllowTitles, '')
 })
 
+test('语音聆听开关默认开启，且与主动发言相互独立', () => {
+  assert.equal(DEFAULT_CONFIG.voiceListenEnabled, true)
+  assert.equal(DEFAULT_CONFIG.proactiveEnabled, false)
+})
+
 test('设置页客户端字段覆盖 Config 全部字段（含唤醒词、朗读和陪看策略）', () => {
   const src = readFileSync(new URL('../client/index.js', import.meta.url), 'utf8')
   for (const key of Object.keys(Config.dict)) {

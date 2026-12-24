@@ -41,8 +41,14 @@ export interface Config {
   persona: string
   /** 是否允许朗读回复（dsh-tts）。 */
   voiceEnabled: boolean
+  /** 麦克风聆听开关（独立于后台主动陪看）：开=采集麦克风并等待唤醒词/连续对话；关=不采集、不转写、不响应语音。只在总开关 enabled 开启时生效。 */
+  voiceListenEnabled: boolean
   /** 语音唤醒词（逗号分隔；留空=任意语音都直接当提问，不要求唤醒词）。 */
   wakeWord: string
+  /** 送入 ASR 前要求的最短有效发声时长（毫秒）；过滤咳嗽/短噪声，0=不限制。 */
+  voiceMinVoicedMs: number
+  /** 唤醒后无语音自动回到待机的秒数；0=不自动休眠。 */
+  voiceAwakeTimeoutSeconds: number
   /** 陪看场景白名单（逗号分隔：video/game/other；留空=不陪看任何场景）。 */
   watchScenes: string
   /** 陪看额外进程白名单（逗号分隔，如 Weixin）；命中后允许观察。 */
@@ -71,7 +77,10 @@ export const DEFAULT_CONFIG: Config = {
   companionModel: '',
   persona: DEFAULT_PERSONA,
   voiceEnabled: true,
+  voiceListenEnabled: true,
   wakeWord: '小鲸鱼,小金鱼,小京鱼',
+  voiceMinVoicedMs: 250,
+  voiceAwakeTimeoutSeconds: 60,
   watchScenes: 'video,game',
   watchAllowProcesses: '',
   watchAllowTitles: '',
@@ -109,8 +118,14 @@ export const Config = z.object({
     .description('陪伴人设：性格、说话风格和边界').volatile(),
   voiceEnabled: z.boolean().default(DEFAULT_CONFIG.voiceEnabled)
     .description('是否允许用 dsh-tts 朗读回复（默认开）').volatile(),
+  voiceListenEnabled: z.boolean().default(DEFAULT_CONFIG.voiceListenEnabled)
+    .description('麦克风聆听开关（默认开）：开=采集麦克风、待机等唤醒词并支持连续对话；关=不采集麦克风、不送 ASR、不响应语音（省资源/保护隐私）。只在总开关 enabled 开启时生效，独立于主动发言').volatile(),
   wakeWord: z.string().default(DEFAULT_CONFIG.wakeWord)
     .description('语音唤醒词（逗号分隔多个，默认「小鲸鱼,小金鱼,小京鱼」以容忍同音识别；留空=不启用唤醒词，任何语音直接当提问）。叫醒后可以连续对话，说「关闭/退下/闭嘴」等退出词后重新待机').volatile(),
+  voiceMinVoicedMs: z.number().default(DEFAULT_CONFIG.voiceMinVoicedMs)
+    .description('送入 ASR 前要求的最短有效发声时长（毫秒，默认 250）：过滤咳嗽/碰撞等短噪声，减少无意义 ASR 调用；0=不限制').volatile(),
+  voiceAwakeTimeoutSeconds: z.number().default(DEFAULT_CONFIG.voiceAwakeTimeoutSeconds)
+    .description('唤醒后连续对话多少秒没有语音就自动回到待机（默认 60 秒；0=不自动休眠）').volatile(),
   watchScenes: z.string().default(DEFAULT_CONFIG.watchScenes)
     .description('陪看场景白名单，逗号分隔：video（视频）、game（游戏）、other（其他）；留空=不陪看任何场景').volatile(),
   watchAllowProcesses: z.string().default(DEFAULT_CONFIG.watchAllowProcesses)

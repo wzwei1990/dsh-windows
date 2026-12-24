@@ -35,60 +35,89 @@
             kind: 'boolean',
           },
           {
-            key: 'proactiveEnabled',
-            label: '主动发言（开 = 后台陪看/听电脑声音/主动搭话；关 = 只保留语音唤醒提问）',
+            key: 'voiceListenEnabled',
+            label: '语音聆听（麦克风开关）',
             kind: 'boolean',
+            requires: ['enabled'],
+            hint: '独立于「主动发言」：开 = 后台采集麦克风、待机等唤醒词，唤醒后支持连续对话；关 = 完全不采集麦克风、不送 ASR、不响应语音，最省资源也最保护隐私。总开关关闭时自动不可用。',
+          },
+          {
+            key: 'proactiveEnabled',
+            label: '主动发言 / 后台陪看（开 = 后台截屏陪看 + 听电脑声音 + 值得时主动搭话；关 = 不后台看/听/不主动搭话）',
+            kind: 'boolean',
+            requires: ['enabled'],
             hint: '只在插件总开关开启时生效。开：后台定时截屏 + 系统声音回环（游戏/视频声），快速多模态模型同步理解「画面+声音」，值得就主动说话。关：不截屏、不听电脑声音、不主动说话；你说话仍可通过麦克风语音唤醒（实时看画面后回答）。总开关关闭时则全部停止。',
           },
-          { section: '语音唤醒' },
+          { section: '语音聆听与唤醒' },
           {
             key: 'voiceEnabled',
             label: '允许用 dsh-tts 朗读回复',
             kind: 'boolean',
+            requires: ['enabled'],
           },
           {
             key: 'wakeWord',
             label: '语音唤醒词（默认「小鲸鱼」；逗号分隔多个别名；留空 = 任意语音直接当提问）',
             kind: 'text',
+            requires: ['enabled', 'voiceListenEnabled'],
             placeholder: '小鲸鱼',
             hint: '待机时先叫唤醒词进入「已唤醒」状态，之后可以直接连续说话无需反复叫；说「关闭 / 退下 / 闭嘴 / 别说了 / 不用了 / 安静 / 拜拜」等简短退出词后回到待机，需要再次叫唤醒词。',
+          },
+          {
+            key: 'voiceMinVoicedMs',
+            label: '最短有效发声时长（毫秒，默认 250；过滤咳嗽/短噪声，减少无意义 ASR 调用；0 = 不限制）',
+            kind: 'number',
+            requires: ['enabled', 'voiceListenEnabled'],
+          },
+          {
+            key: 'voiceAwakeTimeoutSeconds',
+            label: '唤醒后无语音自动待机（秒，默认 60；0 = 不自动休眠）',
+            kind: 'number',
+            requires: ['enabled', 'voiceListenEnabled'],
           },
           { section: '快速陪看节奏' },
           {
             key: 'proactiveIntervalSeconds',
             label: '陪看采样间隔（秒，默认 12，范围 5~300）',
             kind: 'number',
+            requires: ['enabled', 'proactiveEnabled'],
           },
           {
             key: 'screenMaxEdge',
             label: '观察截图最长边像素（默认 1280，范围 640~1920）',
             kind: 'number',
+            requires: ['enabled'],
           },
           {
             key: 'sceneChangeIntervalSeconds',
             label: '画面明显变化/疑似切场景时的加速间隔（秒，默认 6）',
             kind: 'number',
+            requires: ['enabled', 'proactiveEnabled'],
             hint: '用 8x8 灰度网格判断画面变化：变化大时下一次观察更快到来（仍受主动发言冷却与每小时上限约束）；静态画面会跳过模型调用。',
           },
           {
             key: 'minSpeakScore',
             label: '主动发言最低评分（0~100，默认 70）',
             kind: 'number',
+            requires: ['enabled', 'proactiveEnabled'],
           },
           {
             key: 'minSpeakIntervalSeconds',
             label: '两次主动发言冷却（秒，默认 25）',
             kind: 'number',
+            requires: ['enabled', 'proactiveEnabled'],
           },
           {
             key: 'maxSpeaksPerHour',
             label: '每小时最多主动发言次数（默认 12）',
             kind: 'number',
+            requires: ['enabled', 'proactiveEnabled'],
           },
           {
             key: 'quietHours',
             label: '静默时段（如 00:00-08:00；留空 = 不限）',
             kind: 'text',
+            requires: ['enabled', 'proactiveEnabled'],
             placeholder: '00:00-08:00',
           },
           { section: '陪看场景策略' },
@@ -96,6 +125,7 @@
             key: 'watchScenes',
             label: '陪看场景（逗号分隔：video = 视频、game = 游戏、other = 其他；默认 video,game；留空 = 不陪看任何场景）',
             kind: 'text',
+            requires: ['enabled', 'proactiveEnabled'],
             placeholder: 'video,game',
             hint: '默认只陪看视频和游戏，其它办公/聊天/开发/普通网页直接安静待机（不截图、不调模型、不记录、不发言）。',
           },
@@ -103,12 +133,14 @@
             key: 'watchAllowProcesses',
             label: '额外允许观察的进程（逗号分隔，如 Weixin；命中后即使场景不在白名单也允许观察）',
             kind: 'text',
+            requires: ['enabled', 'proactiveEnabled'],
             placeholder: 'Weixin',
           },
           {
             key: 'watchAllowTitles',
             label: '额外允许观察的窗口标题片段（逗号分隔）',
             kind: 'text',
+            requires: ['enabled', 'proactiveEnabled'],
             placeholder: '哔哩哔哩',
           },
           { section: '模型与人设' },
@@ -116,32 +148,38 @@
             key: 'companionProvider',
             label: '陪伴模型 provider（留空 = DSH 默认模型）',
             kind: 'text',
+            requires: ['enabled'],
           },
           {
             key: 'companionModel',
             label: '陪伴模型 model（留空 = DSH 默认模型）',
             kind: 'text',
+            requires: ['enabled'],
           },
           {
             key: 'persona',
             label: '陪伴人设（性格、说话风格和边界）',
             kind: 'text',
+            requires: ['enabled'],
           },
           { section: '语音与记忆' },
           {
             key: 'voiceDevice',
             label: '麦克风设备名（留空自动枚举 DirectShow 设备并选第一个；需要固定设备时填写完整设备名，如「麦克风阵列 (Realtek(R) Audio)」）',
             kind: 'text',
+            requires: ['enabled', 'voiceListenEnabled'],
           },
           {
             key: 'companionRoot',
             label: '陪伴事件记忆目录（留空 = ~/.dsh/dsh-windows）',
             kind: 'text',
+            requires: ['enabled'],
           },
           {
             key: 'companionWorkspace',
             label: '语音陪伴会话挂载到哪个工作区（按标题查找；默认「电脑陪伴」）',
             kind: 'text',
+            requires: ['enabled'],
             placeholder: '电脑陪伴',
           },
           { section: '隐私' },
@@ -149,17 +187,33 @@
             key: 'allowProcesses',
             label: '允许主动观察的进程白名单（逗号分隔；留空 = 不限）',
             kind: 'text',
+            requires: ['enabled', 'proactiveEnabled'],
             placeholder: 'wechat.exe, chrome.exe',
           },
           {
             key: 'blockedProcesses',
             label: '禁止观察的进程黑名单（逗号分隔）',
             kind: 'text',
+            requires: ['enabled', 'proactiveEnabled'],
             placeholder: 'keepass.exe, 1password.exe, bitwarden.exe',
           },
         ]
 
         const NS = 'dsh-windows'
+        /** 未写入配置时的默认值（与 src/config.ts DEFAULT_CONFIG 对齐；用于首次保存/禁用逻辑）。 */
+        const DEFAULTS = { enabled: true, voiceListenEnabled: true, proactiveEnabled: false, voiceEnabled: true }
+        const DEP_NAMES = { enabled: '总开关', voiceListenEnabled: '语音聆听', proactiveEnabled: '主动发言' }
+        function isOn(draft, key) {
+          const value = draft[key]
+          if (value === undefined) return DEFAULTS[key] === true
+          return value === true || value === 'true'
+        }
+        function fieldActive(field, draft) {
+          return field.requires === undefined || field.requires.every(key => isOn(draft, key))
+        }
+        function missingDeps(field, draft) {
+          return (field.requires || []).filter(key => !isOn(draft, key))
+        }
         const style = {
           wrap: { display: 'flex', flexDirection: 'column', gap: '14px', maxWidth: '620px' },
           hint: { color: 'var(--dsw-alias-label-tertiary, #888)', fontSize: '12px', margin: 0, lineHeight: 1.6, whiteSpace: 'pre-wrap' },
@@ -220,42 +274,47 @@
             && (item.ns === NS || item.id === NS || item.namespace === NS))
         }
 
-        function renderField(field, value, onChange) {
+        function renderField(field, value, onChange, disabled = false, missingText = '') {
           const id = NS + '-' + field.key
+          const hint = (field.hint || '') + (disabled && missingText !== '' ? (field.hint ? '\n' : '') + '需先开启：' + missingText : '')
           if (field.kind === 'boolean') {
-            return react.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' }, key: field.key },
+            return react.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', opacity: disabled ? 0.5 : 1 }, key: field.key },
               react.createElement('div', { style: style.checkRow },
                 react.createElement('input', {
                   id, type: 'checkbox', checked: Boolean(value),
+                  disabled: Boolean(disabled),
                   onChange: (event) => onChange(field.key, event.target.checked),
                 }),
                 react.createElement('label', { htmlFor: id }, field.label)),
-              field.hint === undefined ? null : react.createElement('p', { style: style.hint }, field.hint))
+              hint === '' ? null : react.createElement('p', { style: style.hint }, hint))
           }
           let control
           if (field.kind === 'select') {
             control = react.createElement('select', {
               id, style: style.input,
               value: value == null ? '' : String(value),
+              disabled: Boolean(disabled),
               onChange: (event) => onChange(field.key, event.target.value),
             }, (field.options || []).map(([optionValue, optionLabel]) =>
               react.createElement('option', { key: optionValue, value: optionValue }, optionLabel)))
           } else if (field.kind === 'number') {
             control = react.createElement('input', {
               id, type: 'number', style: style.input, value: value == null ? '' : String(value),
+              disabled: Boolean(disabled),
               onChange: (event) => onChange(field.key, event.target.value === '' ? undefined : Number(event.target.value)),
             })
           } else {
             control = react.createElement('input', {
               id, type: 'text', style: style.input,
               placeholder: field.placeholder, value: value == null ? '' : String(value),
+              disabled: Boolean(disabled),
               onChange: (event) => onChange(field.key, event.target.value),
             })
           }
-          return react.createElement('div', { style: style.row, key: field.key },
+          return react.createElement('div', { style: Object.assign({}, style.row, { opacity: disabled ? 0.5 : 1 }), key: field.key },
             react.createElement('label', { style: style.label, htmlFor: id }, field.label),
             control,
-            field.hint === undefined ? null : react.createElement('p', { style: style.hint }, field.hint))
+            hint === '' ? null : react.createElement('p', { style: style.hint }, hint))
         }
 
         /** 页面主体。 */
@@ -286,7 +345,7 @@
                 setState({ phase: 'missing' })
                 return
               }
-              setDraft(Object.assign({}, row.value || {}))
+              setDraft(Object.assign({}, DEFAULTS, row.value || {}))
               setRevision(row.revision)
               setState({ phase: 'ready' })
             } catch (error) {
@@ -349,6 +408,11 @@
               '保存后写入 profile 的 cordis.patch.yml 并热重载插件。'
               + (revision === undefined ? '' : ' 当前 revision：' + revision)
               + (writable ? '' : '（当前 profile 只读，保存会被拒绝）')),
+            react.createElement('p', { style: style.hint },
+              '当前逻辑：总开关 ' + (isOn(draft, 'enabled') ? '开' : '关')
+              + ' · 麦克风聆听 ' + (isOn(draft, 'enabled') && isOn(draft, 'voiceListenEnabled') ? '开' : '关')
+              + ' · 主动陪看 ' + (isOn(draft, 'enabled') && isOn(draft, 'proactiveEnabled') ? '开' : '关')
+              + '（灰掉的选项需先开启对应上级开关；保存后生效）'),
             FIELDS.map((field) => {
               // 分组标题：只画一条分隔线 + 标题，不占配置项
               if (field.section !== undefined) {
@@ -360,13 +424,15 @@
                     style: { fontWeight: 600, fontSize: '13px', color: 'var(--dsw-alias-label-secondary, #555)' },
                   }, field.section))
               }
+              const disabled = !fieldActive(field, draft)
+              const missing = missingDeps(field, draft).map(key => DEP_NAMES[key] || key).join(' / ')
               return renderField(field, draft[field.key], (key, value) => {
                 setDraft((previous) => {
                   const next = Object.assign({}, previous)
                   next[key] = value
                   return next
                 })
-              })
+              }, disabled, missing)
             }),
             react.createElement('div', { style: style.bar },
               react.createElement('button', { style: style.primary, onClick: () => void save() }, '保存'),
