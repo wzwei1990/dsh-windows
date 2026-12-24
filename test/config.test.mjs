@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Config, DEFAULT_CONFIG } from '../lib/config.js'
+import { Config, DEFAULT_CONFIG, matchesWakeWord, parseSettingList } from '../lib/config.js'
 
 test('Config 默认值：主动发言默认关闭，所有字段 volatile', () => {
   const value = Config({})
@@ -32,4 +32,22 @@ test('旧配置里的废弃字段不会让新 schema 崩溃', () => {
   const value = Config(old)
   assert.equal(value.proactiveEnabled.get(), false)
   assert.equal(value.enabled.get(), false)
+})
+
+test('语音唤醒词配置：留空=任意语音直接提问，配置后仅包含唤醒词的转写触发', () => {
+  assert.equal(DEFAULT_CONFIG.wakeWord, '小鲸鱼')
+  assert.equal(matchesWakeWord('随便说一句话', ''), true)
+  assert.equal(matchesWakeWord('随便说一句话', '  '), true)
+  assert.equal(matchesWakeWord('随便说一句话', DEFAULT_CONFIG.wakeWord), false)
+  assert.equal(matchesWakeWord('旁边人在聊天', '小鲸鱼'), false)
+  assert.equal(matchesWakeWord('小鲸鱼，现在几点了', '小鲸鱼'), true)
+  assert.equal(matchesWakeWord('HEY Whale 帮我看看', '小鲸鱼, hey whale'), true)
+  assert.equal(matchesWakeWord('', '小鲸鱼'), false)
+  assert.deepEqual(parseSettingList('video，game, video、other\n'), ['video', 'game', 'other'])
+})
+
+test('陪看场景策略设置字段默认值：只陪看 video，game', () => {
+  assert.equal(DEFAULT_CONFIG.watchScenes, 'video,game')
+  assert.equal(DEFAULT_CONFIG.watchAllowProcesses, '')
+  assert.equal(DEFAULT_CONFIG.watchAllowTitles, '')
 })

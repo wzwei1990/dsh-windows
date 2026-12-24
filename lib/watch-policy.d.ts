@@ -22,3 +22,5 @@ export interface PrefilterResult {
  */
 export declare function prefilterWatchCandidate(policy: WatchPolicy, process: string, title: string): PrefilterResult;
 export declare function isSceneAllowed(policy: WatchPolicy, scene: SceneKind): boolean;
+/** 从设置页的三个逗号分隔字段构造陪看策略（空 scenes = 不陪看任何场景）。 */
+export declare function watchPolicyFromSettings(scenes: string, allowProcesses: string, allowTitles: string): WatchPolicy;

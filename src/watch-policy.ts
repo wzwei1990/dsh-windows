@@ -89,3 +89,13 @@ export function isSceneAllowed(policy: WatchPolicy, scene: SceneKind): boolean {
   const effective: WatchScene = scene === 'unknown' ? 'other' : scene
   return policy.scenes.includes(effective)
 }
+
+/** 从设置页的三个逗号分隔字段构造陪看策略（空 scenes = 不陪看任何场景）。 */
+export function watchPolicyFromSettings(scenes: string, allowProcesses: string, allowTitles: string): WatchPolicy {
+  const split = (value: string): string[] => [...new Set(String(value ?? '').split(/[,，\n]+/).map(item => item.trim()).filter(item => item !== ''))]
+  return normalizeWatchPolicy({
+    scenes: split(scenes).map(item => item.toLowerCase()),
+    allowProcesses: split(allowProcesses),
+    allowTitles: split(allowTitles),
+  })
+}

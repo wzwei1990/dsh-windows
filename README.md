@@ -30,7 +30,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `companion_status` | 查看主动发言、语音监听、隐藏会话、dsh-tts/ASR 可用性、最近发言/语音和错误。 |
 | `companion_observe` | 手动立即执行一次快速陪看观察（测试用，不改后台间隔）：返回 JSON（scene/activity/notable/speakScore/line/spoke/changeScore），满足评分/冷却/上限会实际 `companion_emit` 发声。 |
 | `companion_watch_window` | 听用户命令指定陪看窗口：`list` 列出可见窗口；`set` + `query`（标题或进程名片段，如“媒体播放器”“Chrome”“微信”）持续观察该窗口（被遮挡时优先用 CUA 窗口截图）；`clear` 恢复默认观察当前前台窗口；`status` 查看当前目标。多个匹配会返回候选让用户确认。 |
-| `companion_watch_policy` | 查看/动态修改陪看场景策略（持久化到 `companion-watch-policy.json`）：默认 `scenes=["video","game"]`，只陪看视频和游戏，其它办公/聊天/开发/普通网页直接安静待机（不截图、不调模型、不记录、不发言）；`set` 可改 `scenes`（video,game,other）、`allowProcesses`、`allowTitles` 白名单；`reset` 恢复默认。 |
+| `companion_watch_policy` | 查看/动态修改陪看场景策略（持久化到 `companion-watch-policy.json`，也可在设置页用 `watchScenes`/`watchAllowProcesses`/`watchAllowTitles` 修改）：默认 `scenes=["video","game"]`，只陪看视频和游戏，其它办公/聊天/开发/普通网页直接安静待机（不截图、不调模型、不记录、不发言）；`set` 可改 `scenes`（video,game,other）、`allowProcesses`、`allowTitles` 白名单；`reset` 恢复默认。 |
 | `companion_set_proactive` | 本次运行临时开关「主动发言」（插件总开关关闭时无效）：开=后台陪看/听电脑声音/主动搭话；关=只保留语音唤醒提问，不后台看/听/不主动说话；持久化在设置页。 |
 
 ### 统一的「电脑陪伴」会话
@@ -63,6 +63,10 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `companionProvider` / `companionModel` | 空 | 隐藏语音陪伴会话的模型；留空跟随 DSH 默认模型 |
 | `persona` | 内置 | 陪伴人设 |
 | `voiceDevice` | 空 | 麦克风设备名（留空自动选） |
+| `wakeWord` | `小鲸鱼` | 语音唤醒词（逗号分隔多个）：叫到唤醒词后进入连续对话（之后说话直接提问，不用每次再叫）；说「关闭 / 退下 / 闭嘴 / 别说了 / 不用了 / 安静 / 拜拜」等简短退出词后重新待机，需再次叫唤醒词。**留空 = 不要求唤醒词，任何语音直接当提问**。待机时未命中唤醒词的语音只记入 `lastWakeIgnoredTranscript` 诊断，不进记忆/会话 |
+| `watchScenes` | `video,game` | 陪看场景白名单（逗号分隔：`video`/`game`/`other`；留空=不陪看任何场景）。可在设置页直接改，也可用 `companion_watch_policy` 工具 |
+| `watchAllowProcesses` | 空 | 陪看额外进程白名单（逗号分隔，如 `Weixin`）；命中后允许观察 |
+| `watchAllowTitles` | 空 | 陪看额外窗口标题白名单（逗号分隔）；命中后允许观察 |
 | `companionRoot` | 空 | 共享记忆/隐藏会话工作目录（留空=`~/.dsh/dsh-windows`） |
 | `companionWorkspace` | `电脑陪伴` | 语音会话挂载到哪个工作区标题；已有同名工作区时沿用其目录（保证 attachSession 的 cwd 校验通过），没有则在该目录创建 |
 
@@ -90,7 +94,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 ### 总开关开启、主动发言关闭时（默认）
 
 - 不后台定时截屏、不持续听电脑/游戏声音、不主动搭话、不创建隐藏会话；
-- **语音唤醒仍可用**：麦克风 VAD 监听见总开关开启就待命；你说话时立刻截当前屏幕一帧，经快速多模态模型回答并朗读（此时没有持续的电脑声音上下文），要求操作电脑/复杂任务再回退隐藏 CUA 会话。
+- **语音唤醒仍可用**：麦克风 VAD 监听见总开关开启就待命；默认唤醒词「小鲸鱼」——待机时叫到唤醒词进入连续对话（之后说话直接提问，不用每次再叫），说「关闭 / 退下 / 闭嘴 / 别说了 / 不用了 / 安静 / 拜拜」等简短退出词后播放一句确认并回到待机；命中后立刻截当前屏幕一帧，经快速多模态模型回答并朗读，要求操作电脑/复杂任务再回退隐藏 CUA 会话。
 
 ### 总开关开启、主动发言开启时
 

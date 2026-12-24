@@ -37,6 +37,14 @@ export interface Config {
     persona: string;
     /** 是否允许朗读回复（dsh-tts）。 */
     voiceEnabled: boolean;
+    /** 语音唤醒词（逗号分隔；留空=任意语音都直接当提问，不要求唤醒词）。 */
+    wakeWord: string;
+    /** 陪看场景白名单（逗号分隔：video/game/other；留空=不陪看任何场景）。 */
+    watchScenes: string;
+    /** 陪看额外进程白名单（逗号分隔，如 Weixin）；命中后允许观察。 */
+    watchAllowProcesses: string;
+    /** 陪看额外窗口标题白名单（逗号分隔）；命中后允许观察。 */
+    watchAllowTitles: string;
     /** 麦克风设备名（留空自动选）。 */
     voiceDevice: string;
     /** 记忆事件库根目录；留空=~/.dsh/dsh-windows。 */
@@ -59,6 +67,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    wakeWord: z<string, string, "volatile-defined">;
+    watchScenes: z<string, string, "volatile-defined">;
+    watchAllowProcesses: z<string, string, "volatile-defined">;
+    watchAllowTitles: z<string, string, "volatile-defined">;
     voiceDevice: z<string, string, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
     companionWorkspace: z<string, string, "volatile-defined">;
@@ -78,6 +90,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     companionModel: z<string, string, "volatile-defined">;
     persona: z<string, string, "volatile-defined">;
     voiceEnabled: z<boolean, boolean, "volatile-defined">;
+    wakeWord: z<string, string, "volatile-defined">;
+    watchScenes: z<string, string, "volatile-defined">;
+    watchAllowProcesses: z<string, string, "volatile-defined">;
+    watchAllowTitles: z<string, string, "volatile-defined">;
     voiceDevice: z<string, string, "volatile-defined">;
     companionRoot: z<string, string, "volatile-defined">;
     companionWorkspace: z<string, string, "volatile-defined">;
@@ -86,3 +102,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
 }>>, "plain">;
 /** 合并宿主传入的配置（兼容 volatile 引用、旧配置缺字段和 YAML 字符串值）。 */
 export declare function resolveConfig(input: unknown): Config;
+/** 解析逗号/顿号/换行分隔的设置列表（去重、去空）。 */
+export declare function parseSettingList(value: string): string[];
+/** 语音是否命中唤醒词：配置为空表示不要求唤醒词（当前默认行为）；支持配置多个唤醒词。 */
+export declare function matchesWakeWord(transcript: string, setting: string): boolean;

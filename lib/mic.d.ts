@@ -6,9 +6,21 @@ export interface MicVadOptions {
     onSpeechStart?: () => void;
     /** 说完一段后回调 wav 路径 */
     onSegment: (path: string, ms: number) => void;
+    /** 每帧音频电平（0~1，便于状态诊断，确认麦克风真的有数据） */
+    onLevel?: (level: number, at: number) => void;
+    /** 采集进程意外退出（调用方可用于更新状态/延迟重试） */
+    onExit?: (message: string) => void;
     log?: (message: string) => void;
 }
-/** 持续采麦克风，用 VAD 切出“一句话”的 wav；返回停止函数。 */
-export declare function startMicVad(options: MicVadOptions): {
+export interface MicVadHandle {
     stop: () => void;
-};
+    /** 实际使用的 DirectShow 设备名（空=没找到设备） */
+    device: string;
+    isRunning: () => boolean;
+}
+/** 解析 ffmpeg `-list_devices true -f dshow -i dummy` 输出里的音频设备名。 */
+export declare function parseDshowAudioDevices(output: string): string[];
+/** 枚举本机 DirectShow 音频输入设备。Windows 上 ffmpeg dshow 的 `audio=default` 不是有效设备名。 */
+export declare function listDshowAudioDevices(): string[];
+/** 持续采麦克风，用 VAD 切出“一句话”的 wav；返回停止函数。 */
+export declare function startMicVad(options: MicVadOptions): MicVadHandle;

@@ -17,9 +17,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Config, resolveConfig, type Config as ConfigShape } from './config.js'
+import { Config, matchesWakeWord, resolveConfig, type Config as ConfigShape } from './config.js'
+import { isSleepCommand, stripWakeWords } from './voice-control.js'
 import { LiveConfig } from './liveconfig.js'
 import { startMicVad } from './mic.js'
 import { startSystemAudioVad } from './loopback.js'
@@ -44,7 +46,7 @@ import { MemoryStore, type MemoryEntry } from './memory.js'
 import { WatchLog } from './watchlog.js'
 import { LongTermStore } from './longterm.js'
 import { findCompanionSessionFileSync, repairCompanionSessionFileSync, trimCompanionNoticesSync } from './session-repair.js'
-import { DEFAULT_WATCH_POLICY, isPolicyWhitelisted, isSceneAllowed, loadWatchPolicySync, normalizeWatchPolicy, prefilterWatchCandidate, saveWatchPolicySync, type WatchPolicy } from './watch-policy.js'
+import { DEFAULT_WATCH_POLICY, isPolicyWhitelisted, isSceneAllowed, loadWatchPolicySync, normalizeWatchPolicy, prefilterWatchCandidate, saveWatchPolicySync, watchPolicyFromSettings, type WatchPolicy } from './watch-policy.js'
 
 export { Config }
 
@@ -89,14 +91,31 @@ export const inject = ['tools', 'llm', 'attachments', 'agents', 'agentDefaultMod
 export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   const initial = resolveConfig(inputConfig ?? {})
   const liveConfig = new LiveConfig(initial)
-  const current = (): ConfigShape => liveConfig.get()
   const root = initial.companionRoot.trim() !== ''
     ? initial.companionRoot.trim()
     : join(process.env.USERPROFILE ?? process.cwd(), '.dsh', 'dsh-windows')
   const memory = new MemoryStore(root)
   const watchLog = new WatchLog()
   const policyFile = join(root, 'companion-watch-policy.json')
-  let watchPolicy: WatchPolicy = loadWatchPolicySync(policyFile)
+  const policyFromConfig = (cfg: ConfigShape): WatchPolicy => watchPolicyFromSettings(cfg.watchScenes, cfg.watchAllowProcesses, cfg.watchAllowTitles)
+  const policyKey = (policy: WatchPolicy): string => JSON.stringify(policy)
+  const initialPolicy = policyFromConfig(initial)
+  let lastConfigPolicyKey = policyKey(initialPolicy)
+  // 兼容旧策略文件：界面字段保持默认时沿用文件里的旧/工具设置；界面自定义过则以界面为准。
+  let watchPolicy: WatchPolicy = existsSync(policyFile) && lastConfigPolicyKey === policyKey(DEFAULT_WATCH_POLICY)
+    ? loadWatchPolicySync(policyFile)
+    : initialPolicy
+  const current = (): ConfigShape => {
+    const cfg = liveConfig.get()
+    const nextPolicy = policyFromConfig(cfg)
+    const key = policyKey(nextPolicy)
+    if (key !== lastConfigPolicyKey) {
+      lastConfigPolicyKey = key
+      watchPolicy = nextPolicy
+      saveWatchPolicySync(policyFile, watchPolicy)
+    }
+    return cfg
+  }
   const longTerm = new LongTermStore(root)
   longTerm.loadSync()
   const recallLongTerm = (query: string, limit = 5): string => longTerm.format(longTerm.recall(query, { limit }))
@@ -128,6 +147,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastAudioPeakAt = 0
   let systemAudioFrames = 0
   let lastAudioLevelAt = 0
+  let lastMicAudioLevelAt = 0
+  let lastMicAudioLevel = 0
   let lastMediaSeenAt = 0
   let pinnedTarget: TargetWindowInfo | undefined
   let watchEnded = false
@@ -143,8 +164,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let audioLevels: Array<{ at: number; level: number }> = []
   let voiceHandle: CompanionHandle | undefined
   let voiceHandleStarting: Promise<CompanionHandle | undefined> | undefined
-  let voiceListener: { stop: () => void } | undefined
+  let voiceListener: { stop: () => void; device?: string } | undefined
   let voiceListenerDevice = ''
+  let voiceRetryAt = 0
   let systemAudioListener: { stop: () => void } | undefined
   let systemAudioRetryAt = 0
   let voiceChain: Promise<void> = Promise.resolve()
@@ -167,6 +189,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   }
   let lastVoiceTranscript = ''
   let lastVoiceAt = 0
+  let voiceAwake = false
+  let lastWakeIgnoredAt = 0
+  let lastWakeIgnoredTranscript = ''
   let lastSystemAudioTranscript = ''
   let lastSystemAudioAt = 0
   let lastSystemAudioError = ''
@@ -367,8 +392,31 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         if (!cfg.enabled || !effectiveVoiceListen()) return
         const transcript = await transcribeAudio(ctx, path)
         if (transcript === '') return
+        if (!voiceAwake) {
+          if (!matchesWakeWord(transcript, cfg.wakeWord)) {
+            // 待机中：没叫醒词的语音不进记忆/不打开会话/不回答，只留诊断字段。
+            lastWakeIgnoredAt = Date.now()
+            lastWakeIgnoredTranscript = transcript
+            return
+          }
+          voiceAwake = true
+        }
+        // 已唤醒（或未配置唤醒词）：确认后再打断正在播放的 TTS，避免待机时旁人说话把朗读静音。
+        clearTts(ctx)
+        const effectiveTranscript = stripWakeWords(transcript, cfg.wakeWord)
         lastVoiceTranscript = transcript
         lastVoiceAt = Date.now()
+        if (isSleepCommand(transcript, cfg.wakeWord)) {
+          voiceAwake = false
+          await recordCompanion('语音指令：' + transcript.slice(0, 40), '【用户语音】' + transcript)
+          await emit({ text: '好，我先安静了。需要时再叫我就行。', emotion: 'idle' })
+          return
+        }
+        if (effectiveTranscript === '') {
+          await recordCompanion('语音唤醒：' + transcript.slice(0, 40), '【用户语音】' + transcript)
+          await emit({ text: '我在，你说。', emotion: 'happy' })
+          return
+        }
         const voiceEntry: MemoryEntry = {
           at: lastVoiceAt,
           kind: 'voice',
@@ -388,7 +436,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
             model: cfg.companionModel,
             persona: cfg.persona,
           }, screen, {
-            question: transcript,
+            question: effectiveTranscript,
             audioText: effectiveProactive() ? recentSystemAudioText(15_000) : '',
             audioEnergy: effectiveProactive() ? recentAudioEnergy(15_000) : '',
             recentSummary: memory.summary(10),
@@ -411,7 +459,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           await preemptHiddenTurn(handle)
           await sendCompanionPrompt(handle, buildVoicePrompt({
             persona: cfg.persona,
-            transcript,
+            transcript: effectiveTranscript,
             memorySummary: memory.summary(8),
             audioContext: effectiveProactive() ? recentSystemAudioText(15_000) : '',
             observationSummary: latestObservationSummary(),
@@ -430,13 +478,36 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
 
   const startVoiceListener = (device: string): void => {
     if (voiceListener !== undefined) return
-    voiceListener = startMicVad({
+    let listener: ReturnType<typeof startMicVad> | undefined
+    listener = startMicVad({
       ...(device.trim() === '' ? {} : { device: device.trim() }),
-      onSpeechStart: () => { clearTts(ctx) },
+      onSpeechStart: () => {
+        // 没配唤醒词或已经唤醒时：说话即打断 TTS。
+        // 待机且配了唤醒词时，等 ASR 确认命中唤醒词后再在 handleVoiceSegment 里打断，避免旁人说话/电视声一响就静音。
+        if (current().wakeWord.trim() === '' || voiceAwake) clearTts(ctx)
+      },
       onSegment: (path, ms) => handleVoiceSegment(path, ms),
+      onLevel: (level, at) => {
+        lastMicAudioLevel = level
+        lastMicAudioLevelAt = at
+      },
+      onExit: () => {
+        if (voiceListener === listener) {
+          voiceListener = undefined
+          voiceListenerDevice = ''
+          voiceRetryAt = Date.now() + 30_000
+        }
+      },
       log: message => logError(message),
     })
-    voiceListenerDevice = device.trim()
+    if (listener.isRunning()) {
+      voiceListener = listener
+      voiceListenerDevice = device.trim()
+      lastError = ''
+    } else {
+      listener.stop()
+      voiceRetryAt = Date.now() + 30_000
+    }
   }
 
   const looksLikeOwnVoice = (transcript: string): boolean => {
@@ -540,6 +611,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     try { voiceListener.stop() } catch { /* 忽略停止异常 */ }
     voiceListener = undefined
     voiceListenerDevice = ''
+    voiceRetryAt = 0
+    voiceAwake = false
   }
 
   const reconcileVoiceListener = (): void => {
@@ -552,7 +625,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }
     const device = cfg.voiceDevice
     if (voiceListener !== undefined && voiceListenerDevice !== device.trim()) stopVoiceListener()
-    if (voiceListener === undefined) startVoiceListener(device)
+    if (voiceListener === undefined && Date.now() >= voiceRetryAt) startVoiceListener(device)
   }
 
   interface ObservationRunResult {
@@ -847,7 +920,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       proactiveOverride: runtimeProactive ?? null,
       proactiveEffective: effectiveProactive(),
       voiceEnabled: cfg.voiceEnabled,
+      wakeWord: cfg.wakeWord,
       voiceListening: voiceListener !== undefined,
+      voiceAwake,
+      voiceDevice: voiceListener?.device ?? (voiceListener !== undefined ? voiceListenerDevice : null),
+      micAudioLevel: lastMicAudioLevelAt === 0 ? null : Number(lastMicAudioLevel.toFixed(4)),
+      micAudioLevelAt: lastMicAudioLevelAt === 0 ? null : lastMicAudioLevelAt,
       systemAudioEffective: effectiveSystemAudioListen(),
       systemAudioListening: systemAudioListener !== undefined,
       systemAudioRecentEntries: systemAudioBuffer.length,
@@ -866,6 +944,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       lastSpokeAt: lastSpokeAt === 0 ? null : lastSpokeAt,
       lastVoiceAt: lastVoiceAt === 0 ? null : lastVoiceAt,
       lastVoiceTranscript: lastVoiceTranscript === '' ? null : lastVoiceTranscript,
+      lastWakeIgnoredAt: lastWakeIgnoredAt === 0 ? null : lastWakeIgnoredAt,
+      lastWakeIgnoredTranscript: lastWakeIgnoredTranscript === '' ? null : lastWakeIgnoredTranscript,
       lastSystemAudioAt: lastSystemAudioAt === 0 ? null : lastSystemAudioAt,
       lastSystemAudioTranscript: lastSystemAudioTranscript === '' ? null : lastSystemAudioTranscript,
       lastSystemAudioError: lastSystemAudioError === '' ? null : lastSystemAudioError,

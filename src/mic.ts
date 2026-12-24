@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -34,13 +34,63 @@ export interface MicVadOptions {
   onSpeechStart?: () => void
   /** 说完一段后回调 wav 路径 */
   onSegment: (path: string, ms: number) => void
+  /** 每帧音频电平（0~1，便于状态诊断，确认麦克风真的有数据） */
+  onLevel?: (level: number, at: number) => void
+  /** 采集进程意外退出（调用方可用于更新状态/延迟重试） */
+  onExit?: (message: string) => void
   log?: (message: string) => void
 }
 
+export interface MicVadHandle {
+  stop: () => void
+  /** 实际使用的 DirectShow 设备名（空=没找到设备） */
+  device: string
+  isRunning: () => boolean
+}
+
+/** 解析 ffmpeg `-list_devices true -f dshow -i dummy` 输出里的音频设备名。 */
+export function parseDshowAudioDevices(output: string): string[] {
+  const devices: string[] = []
+  let inAudio = false
+  for (const line of output.split(/\r?\n/)) {
+    if (/DirectShow audio devices/i.test(line)) { inAudio = true; continue }
+    if (/DirectShow video devices/i.test(line)) { inAudio = false; continue }
+    if (!inAudio || /Alternative name/i.test(line)) continue
+    const match = /"([^"]+)"/.exec(line)
+    if (match?.[1] !== undefined && match[1].trim() !== '' && !devices.includes(match[1].trim())) devices.push(match[1].trim())
+  }
+  return devices
+}
+
+/** 枚举本机 DirectShow 音频输入设备。Windows 上 ffmpeg dshow 的 `audio=default` 不是有效设备名。 */
+export function listDshowAudioDevices(): string[] {
+  try {
+    const result = spawnSync('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8_000,
+    })
+    const output = String(result.stderr ?? '') + '\n' + String(result.stdout ?? '')
+    return parseDshowAudioDevices(output)
+  } catch {
+    return []
+  }
+}
+
 /** 持续采麦克风，用 VAD 切出“一句话”的 wav；返回停止函数。 */
-export function startMicVad(options: MicVadOptions): { stop: () => void } {
-  const device = options.device?.trim() !== '' && options.device !== undefined ? options.device : undefined
-  const args = ['-hide_banner', '-loglevel', 'error', '-f', 'dshow', '-i', 'audio=' + (device ?? 'default')]
+export function startMicVad(options: MicVadOptions): MicVadHandle {
+  const configured = options.device?.trim() ?? ''
+  let device = configured !== '' && configured.toLowerCase() !== 'default' ? configured : ''
+  if (device === '') {
+    const available = listDshowAudioDevices()
+    device = available[0] ?? ''
+  }
+  if (device === '') {
+    const message = '没有找到可用的麦克风设备（ffmpeg DirectShow 未枚举到音频输入）；请在设置页填写 voiceDevice 或检查系统录音权限'
+    options.log?.(message)
+    return { stop: () => undefined, device: '', isRunning: () => false }
+  }
+  const args = ['-hide_banner', '-loglevel', 'error', '-f', 'dshow', '-i', 'audio=' + device]
   args.push('-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', 'pipe:1')
   const child: ChildProcess = spawn('ffmpeg', args, { windowsHide: true })
   let vad: VadState = { speaking: false, silenceFor: 0 }
@@ -48,9 +98,13 @@ export function startMicVad(options: MicVadOptions): { stop: () => void } {
   let speech = Buffer.alloc(0)
   let speechMs = 0
   let stopped = false
+  let running = true
+  let stderrText = ''
+  let reportedError = false
 
   const handleFrame = (frame: Buffer): void => {
     const level = rms16le(frame)
+    try { options.onLevel?.(level, Date.now()) } catch { /* 忽略状态回调异常 */ }
     const result = vadStep(vad, level, FRAME_MS, {
       threshold: options.threshold ?? 0.015,
       silenceMs: options.silenceMs ?? 800,
@@ -90,12 +144,31 @@ export function startMicVad(options: MicVadOptions): { stop: () => void } {
       pending = pending.subarray(FRAME_BYTES)
     }
   })
-  child.on('error', error => options.log?.('麦克风启动失败: ' + error.message))
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (stopped) return
+    stderrText = (stderrText + chunk.toString('utf8')).slice(-1200)
+  })
+  const reportExit = (message: string): void => {
+    if (stopped || reportedError) return
+    reportedError = true
+    running = false
+    options.log?.(message)
+    try { options.onExit?.(message) } catch { /* 忽略回调异常 */ }
+  }
+  child.on('error', error => reportExit('麦克风启动失败: ' + error.message))
+  child.on('exit', (code, signal) => {
+    if (stopped) return
+    const detail = stderrText.trim().replace(/\s+/g, ' ').slice(0, 400)
+    reportExit('麦克风采集进程退出（code=' + String(code) + (signal === null ? '' : ', signal=' + signal) + '）' + (detail === '' ? '' : ': ' + detail))
+  })
 
   return {
     stop: () => {
       stopped = true
+      running = false
       try { child.kill() } catch { /* ignore */ }
     },
+    device,
+    isRunning: () => running && !stopped,
   }
 }
