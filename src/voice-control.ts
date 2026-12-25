@@ -41,3 +41,34 @@ export function shouldAutoSleep(now: number, lastVoiceAt: number, timeoutSeconds
   if (!Number.isFinite(lastVoiceAt) || lastVoiceAt <= 0) return false
   return now - lastVoiceAt >= timeoutSeconds * 1000
 }
+
+function normalizeEchoText(text: string): string {
+  return String(text ?? '').replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase()
+}
+
+function charBigrams(text: string): string[] {
+  if (text.length < 2) return text === '' ? [] : [text]
+  const result: string[] = []
+  for (let i = 0; i < text.length - 1; i += 1) result.push(text.slice(i, i + 2))
+  return result
+}
+
+/** 转写是否像最近自己朗读过的话（防止麦克风把扬声器里的 TTS 当成用户语音）。 */
+export function isEchoOfOwnVoice(transcript: string, ownLines: string[]): boolean {
+  const heard = normalizeEchoText(transcript)
+  if (heard === '') return false
+  const heardBigrams = new Set(charBigrams(heard))
+  for (const line of ownLines) {
+    const own = normalizeEchoText(line)
+    if (own.length < 2) continue
+    // 整句包含（ASR 确切转写）或长句高度相似（ASR 有少量错字）
+    if (heard.includes(own) || own.includes(heard)) return true
+    if (own.length < 4 || heard.length < 4) continue
+    const ownBigrams = new Set(charBigrams(own))
+    let overlap = 0
+    for (const gram of heardBigrams) if (ownBigrams.has(gram)) overlap += 1
+    const dice = (2 * overlap) / (heardBigrams.size + ownBigrams.size)
+    if (dice >= 0.55) return true
+  }
+  return false
+}

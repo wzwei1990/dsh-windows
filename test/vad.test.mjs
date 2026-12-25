@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { existsSync } from 'node:fs'
 import { vadStep } from '../lib/vad.js'
 import { parseDshowAudioDevices } from '../lib/mic.js'
 
@@ -27,4 +28,16 @@ test('parseDshowAudioDevices 只提取 DirectShow 音频设备（忽略视频/Al
   ].join('\n')
   assert.deepEqual(parseDshowAudioDevices(output), ['麦克风阵列 (Realtek(R) Audio)', 'USB Mic'])
   assert.deepEqual(parseDshowAudioDevices(''), [])
+})
+
+test('Windows AEC3 原生采集预构建文件齐全（exe + 4 个运行库）', () => {
+  for (const name of [
+    'dsh-windows-voice-capture.exe',
+    'libwebrtc-audio-processing-1-3.dll',
+    'libgcc_s_seh-1.dll',
+    'libstdc++-6.dll',
+    'libwinpthread-1.dll',
+  ]) {
+    assert.equal(existsSync(new URL('../prebuilds/win32-x64/' + name, import.meta.url)), true, name)
+  }
 })

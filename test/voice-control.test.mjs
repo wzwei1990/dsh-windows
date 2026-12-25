@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isSleepCommand, shouldAutoSleep, stripWakeWords } from '../lib/voice-control.js'
+import { isEchoOfOwnVoice, isSleepCommand, shouldAutoSleep, stripWakeWords } from '../lib/voice-control.js'
 
 test('stripWakeWords 去掉唤醒词和开头标点，保留真正的问题', () => {
   assert.equal(stripWakeWords('小鲸鱼，现在几点了', '小鲸鱼'), '现在几点了')
@@ -23,4 +23,14 @@ test('shouldAutoSleep：唤醒后超过设定秒数没有语音自动回到待�
   assert.equal(shouldAutoSleep(70_000, 10_000, 60), true)
   assert.equal(shouldAutoSleep(69_000, 10_000, 60), false)
   assert.equal(shouldAutoSleep(999_000, 10_000, 0), false)
+})
+
+test('isEchoOfOwnVoice：过滤自己 TTS 的回声转写（含少量 ASR 错字），不误伤正常用户提问', () => {
+  const own = ['嗯，我看到了～还停在那个「迁移后验证」的步骤上，屏幕上列了几条命令。', '我在，你说。']
+  assert.equal(isEchoOfOwnVoice('嗯我看到了还停在那个迁移后验证的步骤上屏幕上列了几条命令', own), true)
+  assert.equal(isEchoOfOwnVoice('我看到了，还停在那个迁移后验证的步骤上。', own), true)
+  assert.equal(isEchoOfOwnVoice('还停在那个迁移后验证的步骤上，屏幕上列了几条命令吧', own), true)
+  assert.equal(isEchoOfOwnVoice('现在几点了', own), false)
+  assert.equal(isEchoOfOwnVoice('帮我看看下一步该做什么', own), false)
+  assert.equal(isEchoOfOwnVoice('', own), false)
 })

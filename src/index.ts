@@ -21,7 +21,7 @@ import { existsSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Config, matchesWakeWord, resolveConfig, type Config as ConfigShape } from './config.js'
-import { isSleepCommand, shouldAutoSleep, stripWakeWords } from './voice-control.js'
+import { isEchoOfOwnVoice, isSleepCommand, shouldAutoSleep, stripWakeWords } from './voice-control.js'
 import { LiveConfig } from './liveconfig.js'
 import { startMicVad } from './mic.js'
 import { startSystemAudioVad } from './loopback.js'
@@ -164,9 +164,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let audioLevels: Array<{ at: number; level: number }> = []
   let voiceHandle: CompanionHandle | undefined
   let voiceHandleStarting: Promise<CompanionHandle | undefined> | undefined
-  let voiceListener: { stop: () => void; device?: string } | undefined
+  let voiceListener: ReturnType<typeof startMicVad> | undefined
   let voiceListenerDevice = ''
   let voiceListenerMinMs = 0
+  let voiceListenerWakeWords = ''
   let voiceRetryAt = 0
   let systemAudioListener: { stop: () => void } | undefined
   let systemAudioRetryAt = 0
@@ -191,12 +192,17 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastVoiceTranscript = ''
   let lastVoiceAt = 0
   let voiceAwake = false
+  let kwsWakePending = false
   let lastWakeIgnoredAt = 0
   let lastWakeIgnoredTranscript = ''
+  let lastEchoIgnoredAt = 0
+  let lastEchoIgnoredTranscript = ''
   let lastSystemAudioTranscript = ''
   let lastSystemAudioAt = 0
   let lastSystemAudioError = ''
   let suppressSystemAudioUntil = 0
+  /** 朗读期间及回声尾音期间忽略麦克风片段，避免把自己扬声器的声音当用户提问。 */
+  let suppressMicUntil = 0
   let systemAudioBuffer: Array<{ at: number; text: string }> = []
   let spokeTimes: number[] = []
   const disposers: Array<() => void> = []
@@ -280,8 +286,16 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       if (spoke) {
         lastSpokeAt = Date.now()
         spokeTimes.push(lastSpokeAt)
-        // 系统音频回环会采到我们自己的 TTS 播放声：估算朗读时长，期间丢弃回环段避免自说自话循环。
-        suppressSystemAudioUntil = Math.max(suppressSystemAudioUntil, Date.now() + Math.max(3000, text.length * 350))
+        // 系统音频回环和麦克风都可能采到我们自己的 TTS 播放声：按估算朗读时长 + 尾音余量抑制。
+        const holdMs = Math.max(3000, text.length * 350)
+        suppressSystemAudioUntil = Math.max(suppressSystemAudioUntil, Date.now() + holdMs)
+        if (voiceListener?.captureInfo?.().aec === true) {
+          // WASAPI + WebRTC AEC3 已消掉扬声器回声：朗读期间保持麦克风可用，支持用户开口打断。
+          suppressMicUntil = 0
+        } else {
+          // 回退普通 DirectShow 采集（无 AEC）：半双工抑制自己的 TTS 回声。
+          suppressMicUntil = Math.max(suppressMicUntil, Date.now() + holdMs)
+        }
       }
     }
     if (emotion !== undefined) await callPetReact(emotion, text)
@@ -391,8 +405,20 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       try {
         const cfg = current()
         if (!cfg.enabled || !effectiveVoiceListen()) return
+        // 正在朗读/回声尾音窗口：不转写也不打断自己的 TTS，避免扬声器声音被麦克风捡回来形成自问自答。
+        if (Date.now() < suppressMicUntil) {
+          lastEchoIgnoredAt = Date.now()
+          lastEchoIgnoredTranscript = '[TTS播放期间，未转写]'
+          return
+        }
         const transcript = await transcribeAudio(ctx, path)
         if (transcript === '') return
+        // 第二层保险：估算窗口结束后若残余回声仍被 ASR 成文字，与最近朗读内容相似就直接丢弃。
+        if (looksLikeOwnVoice(transcript)) {
+          lastEchoIgnoredAt = Date.now()
+          lastEchoIgnoredTranscript = transcript
+          return
+        }
         if (!voiceAwake) {
           if (!matchesWakeWord(transcript, cfg.wakeWord)) {
             // 待机中：没叫醒词的语音不进记忆/不打开会话/不回答，只留诊断字段。
@@ -401,14 +427,23 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
             return
           }
           voiceAwake = true
+          voiceListener?.setAwake(true)
         }
         // 已唤醒（或未配置唤醒词）：确认后再打断正在播放的 TTS，避免待机时旁人说话把朗读静音。
         clearTts(ctx)
-        const effectiveTranscript = stripWakeWords(transcript, cfg.wakeWord)
+        let effectiveTranscript = stripWakeWords(transcript, cfg.wakeWord)
+        if (kwsWakePending) {
+          kwsWakePending = false
+          // KWS 已在声学上确认唤醒词；云端 ASR 把单独唤醒的短词听错成别的短句时仍按“只叫了唤醒词”处理。
+          const compact = transcript.replace(/[\s\p{P}\p{S}]+/gu, '')
+          if (effectiveTranscript === transcript && compact.length <= 8) effectiveTranscript = ''
+        }
         lastVoiceTranscript = transcript
         lastVoiceAt = Date.now()
         if (isSleepCommand(transcript, cfg.wakeWord)) {
           voiceAwake = false
+          kwsWakePending = false
+          voiceListener?.setAwake(false)
           await recordCompanion('语音指令：' + transcript.slice(0, 40), '【用户语音】' + transcript)
           await emit({ text: '好，我先安静了。需要时再叫我就行。', emotion: 'idle' })
           return
@@ -477,13 +512,23 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }).catch(() => undefined)
   }
 
-  const startVoiceListener = (device: string, minVoicedMs: number): void => {
+  const startVoiceListener = (device: string, minVoicedMs: number, wakeWords: string): void => {
     if (voiceListener !== undefined) return
     let listener: ReturnType<typeof startMicVad> | undefined
     listener = startMicVad({
       ...(device.trim() === '' ? {} : { device: device.trim() }),
       minVoicedMs,
+      kwsWakeWords: wakeWords,
+      onLocalWake: () => {
+        // 本地 KWS 在 VAD 切句/ASR 之前命中：立即进入已唤醒并允许打断 TTS；该句仍会送 ASR 取问题。
+        voiceAwake = true
+        kwsWakePending = true
+        lastVoiceAt = Date.now()
+        clearTts(ctx)
+      },
       onSpeechStart: () => {
+        // 自己正在朗读/尾音窗口：麦克风收到的是扬声器声音，不清空自己的 TTS。
+        if (Date.now() < suppressMicUntil) return
         // 没配唤醒词或已经唤醒时：说话即打断 TTS。
         // 待机且配了唤醒词时，等 ASR 确认命中唤醒词后再在 handleVoiceSegment 里打断，避免旁人说话/电视声一响就静音。
         if (current().wakeWord.trim() === '' || voiceAwake) clearTts(ctx)
@@ -497,6 +542,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         if (voiceListener === listener) {
           voiceListener = undefined
           voiceListenerDevice = ''
+          voiceListenerWakeWords = ''
           voiceRetryAt = Date.now() + 30_000
         }
       },
@@ -506,6 +552,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       voiceListener = listener
       voiceListenerDevice = device.trim()
       voiceListenerMinMs = minVoicedMs
+      voiceListenerWakeWords = wakeWords
       lastError = ''
     } else {
       listener.stop()
@@ -513,18 +560,15 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }
   }
 
-  const looksLikeOwnVoice = (transcript: string): boolean => {
-    const norm = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase()
-    const heard = norm(transcript)
-    if (heard === '') return false
+  function looksLikeOwnVoice(transcript: string): boolean {
     const now = Date.now()
+    const ownLines: string[] = []
     for (const entry of memory.recent(20)) {
       if (entry.kind !== 'emit' || entry.line === undefined) continue
       if (now - entry.at > 90_000) continue
-      const own = norm(entry.line)
-      if (own.length >= 2 && (heard.includes(own) || own.includes(heard))) return true
+      ownLines.push(entry.line)
     }
-    return false
+    return isEchoOfOwnVoice(transcript, ownLines)
   }
 
   const handleSystemAudioSegment = (path: string, ms: number): void => {
@@ -615,8 +659,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     voiceListener = undefined
     voiceListenerDevice = ''
     voiceListenerMinMs = 0
+    voiceListenerWakeWords = ''
     voiceRetryAt = 0
     voiceAwake = false
+    kwsWakePending = false
   }
 
   const reconcileVoiceListener = (): void => {
@@ -629,8 +675,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     }
     const device = cfg.voiceDevice
     const minVoicedMs = Math.max(0, Math.round(Number(cfg.voiceMinVoicedMs) || 0))
-    if (voiceListener !== undefined && (voiceListenerDevice !== device.trim() || voiceListenerMinMs !== minVoicedMs)) stopVoiceListener()
-    if (voiceListener === undefined && Date.now() >= voiceRetryAt) startVoiceListener(device, minVoicedMs)
+    const wakeWords = cfg.wakeWord.trim()
+    if (voiceListener !== undefined && (voiceListenerDevice !== device.trim() || voiceListenerMinMs !== minVoicedMs || voiceListenerWakeWords !== wakeWords)) stopVoiceListener()
+    if (voiceListener === undefined && Date.now() >= voiceRetryAt) startVoiceListener(device, minVoicedMs, wakeWords)
   }
 
   interface ObservationRunResult {
@@ -919,6 +966,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   const status = () => {
     const cfg = current()
     const tts = resolveTts(ctx)
+    const micInfo = voiceListener?.captureInfo?.()
     return {
       enabled: cfg.enabled,
       proactiveEnabled: cfg.proactiveEnabled,
@@ -929,7 +977,12 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       wakeWord: cfg.wakeWord,
       voiceListening: voiceListener !== undefined,
       voiceAwake,
-      voiceDevice: voiceListener?.device ?? (voiceListener !== undefined ? voiceListenerDevice : null),
+      voiceDevice: micInfo?.device ?? (voiceListener !== undefined ? voiceListenerDevice : null),
+      micBackend: micInfo?.backend ?? null,
+      micEchoCancellation: micInfo?.aec ?? false,
+      micOutputDevice: micInfo?.outputDevice ?? null,
+      micCaptureNote: micInfo?.note ?? null,
+      localWakeKws: voiceListener?.kwsInfo?.() ?? null,
       micAudioLevel: lastMicAudioLevelAt === 0 ? null : Number(lastMicAudioLevel.toFixed(4)),
       micAudioLevelAt: lastMicAudioLevelAt === 0 ? null : lastMicAudioLevelAt,
       systemAudioEffective: effectiveSystemAudioListen(),
@@ -952,6 +1005,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       lastVoiceTranscript: lastVoiceTranscript === '' ? null : lastVoiceTranscript,
       lastWakeIgnoredAt: lastWakeIgnoredAt === 0 ? null : lastWakeIgnoredAt,
       lastWakeIgnoredTranscript: lastWakeIgnoredTranscript === '' ? null : lastWakeIgnoredTranscript,
+      lastEchoIgnoredAt: lastEchoIgnoredAt === 0 ? null : lastEchoIgnoredAt,
+      lastEchoIgnoredTranscript: lastEchoIgnoredTranscript === '' ? null : lastEchoIgnoredTranscript,
+      ttsSuppressUntil: suppressMicUntil === 0 ? null : suppressMicUntil,
       lastSystemAudioAt: lastSystemAudioAt === 0 ? null : lastSystemAudioAt,
       lastSystemAudioTranscript: lastSystemAudioTranscript === '' ? null : lastSystemAudioTranscript,
       lastSystemAudioError: lastSystemAudioError === '' ? null : lastSystemAudioError,
@@ -1423,7 +1479,11 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     reconcileSystemAudioListener()
     if (voiceAwake) {
       const cfgNow = current()
-      if (shouldAutoSleep(Date.now(), lastVoiceAt, cfgNow.voiceAwakeTimeoutSeconds)) voiceAwake = false
+      if (shouldAutoSleep(Date.now(), lastVoiceAt, cfgNow.voiceAwakeTimeoutSeconds)) {
+        voiceAwake = false
+        kwsWakePending = false
+        voiceListener?.setAwake(false)
+      }
     }
     void tickProactive()
   }, 1000)

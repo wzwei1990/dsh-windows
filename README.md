@@ -77,6 +77,21 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 
 ## 行为
 
+### 语音采集与回声消除（Windows）
+
+- Windows 上语音监听默认优先启动包内原生采集程序 `prebuilds/win32-x64/dsh-windows-voice-capture.exe`：用 WASAPI 采集麦克风，同时回采默认扬声器作为参考信号，经 WebRTC AEC3 消掉电脑自己 TTS/其他应用放出的声音，再输出 16kHz 单声道 PCM 给 VAD/ASR。
+- 这是一套原生 C++ helper（来源 dsh-orb，MIT；内含 WebRTC AudioProcessing BSD-3-Clause 等运行库，许可见 `THIRD-PARTY-NOTICES.md`）。`companion_status` 里 `micBackend` 为 `wasapi-aec3` 表示 AEC 生效，`micEchoCancellation: true`，`micOutputDevice` 为回采的扬声器名。
+- 原生采集缺失、启动失败或用户显式填写了非默认 `voiceDevice` 时，自动回退到 ffmpeg DirectShow 采集（`micBackend: "dshow"`、`micEchoCancellation: false`、`micCaptureNote` 会写原因）；此时由上面的“朗读抑制窗 + 文字回声过滤”兜底，播报期间同样不会把自己的话当用户提问。
+- 原生 AEC 生效时，朗读期间麦克风仍保持监听，你可以直接开口打断；残余回声由文字回声过滤兜底。回退 DirectShow（无 AEC）时走半双工抑制窗，朗读期间不收音。
+- 原生采集只消掉默认输出设备上的声音；若某个应用单独输出到另一台设备（例如显示器音箱），那台设备不在参考信号里。
+
+### 本地关键词唤醒（sherpa-onnx KWS）
+
+- `wakeWord` 非空且本地模型/原生依赖可用时，待机状态不再把每句话送云端 ASR：采集到的 PCM 先在本地用 sherpa-onnx `KeywordSpotter` 检测唤醒词（默认 `小鲸鱼,小金鱼,小京鱼`，模型来自 `dsh-orb-kws@2026.10.0`，约 9MB，CPU 单线程）。
+- 待机时没命中唤醒词的旁人说话/电视声：本地直接丢弃，不写 wav、不调 ASR、不写记忆/会话。命中唤醒词后该句会送往云端 ASR 取问题（或单独叫醒时回「我在，你说。」），并进入连续对话；已唤醒状态下所有语音仍按 VAD 切句送 ASR，直到退出词或 60 秒自动待机。
+- 唤醒词转换用 `pinyin-pro`（无调拼音拆声母/韵母），因此不依赖云端 ASR 是否把「小鲸鱼」听成「小金鱼」还是「小京鱼」；模型/依赖不可用或 `wakeWord` 留空时自动回退旧的“全部语音送 ASR + 文本匹配唤醒词”路径。
+- `companion_status.localWakeKws` 显示 `{ enabled, phrases, modelDir }` 或 `{ enabled:false, reason }`；`micBackend: "wasapi-aec3"` + `micEchoCancellation: true` 表示 AEC 正常。首次更新后需要让插件管理器安装新增运行时依赖 `sherpa-onnx-node`、`pinyin-pro`、`dsh-orb-kws`。
+
 ### 主动发言开启时
 
 每秒协调器只做轻量计时；到 `proactiveIntervalSeconds`（默认 12 秒）且通过静默时段/进程规则、不在朗读时，走**快速陪看回路**：

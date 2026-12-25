@@ -1,7 +1,11 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
+import { createLocalKws, type LocalKwsHandle, type LocalKwsInfo } from './kws.js'
 import { rms16le, vadStep, type VadState } from './vad.js'
 
 const SAMPLE_RATE = 16_000
@@ -40,7 +44,21 @@ export interface MicVadOptions {
   onLevel?: (level: number, at: number) => void
   /** 采集进程意外退出（调用方可用于更新状态/延迟重试） */
   onExit?: (message: string) => void
+  /** 可选的 Windows WASAPI+WebRTC AEC3 采集程序路径；默认自动找包内 prebuilds */
+  captureBinary?: string
+  /** 本地关键词唤醒词（逗号分隔）；非空且模型可用时，待机只把命中唤醒词的语音送 ASR */
+  kwsWakeWords?: string
+  /** 本地 KWS 命中唤醒词（在 VAD 切句/ASR 之前） */
+  onLocalWake?: (label: string) => void
   log?: (message: string) => void
+}
+
+export interface MicCaptureInfo {
+  backend: 'wasapi-aec3' | 'dshow'
+  device: string
+  aec: boolean
+  outputDevice: string | null
+  note?: string
 }
 
 export interface MicVadHandle {
@@ -48,6 +66,11 @@ export interface MicVadHandle {
   /** 实际使用的 DirectShow 设备名（空=没找到设备） */
   device: string
   isRunning: () => boolean
+  captureInfo: () => MicCaptureInfo
+  /** 同步当前是否已唤醒：false=待机（本地 KWS 门控送 ASR），true=连续对话（所有语音送 ASR） */
+  setAwake: (awake: boolean) => void
+  /** 本地 KWS 状态（未配置/不可用时为 null 或 enabled:false） */
+  kwsInfo: () => LocalKwsInfo | null
 }
 
 /** 解析 ffmpeg `-list_devices true -f dshow -i dummy` 输出里的音频设备名。 */
@@ -79,22 +102,35 @@ export function listDshowAudioDevices(): string[] {
   }
 }
 
-/** 持续采麦克风，用 VAD 切出“一句话”的 wav；返回停止函数。 */
+export function resolveAecCaptureBinary(): string | undefined {
+  const override = process.env.DSH_WINDOWS_CAPTURE_BIN?.trim()
+  if (override !== undefined && override !== '' && existsSync(override)) return override
+  if (process.platform !== 'win32') return undefined
+  try {
+    const candidate = fileURLToPath(new URL('../prebuilds/win32-x64/dsh-windows-voice-capture.exe', import.meta.url))
+    return existsSync(candidate) ? candidate : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 把 AEC 程序输出的 16k 单声道 Float32 转成现有 VAD/wav 管线用的 S16LE。 */
+function float32ToS16(buffer: Buffer): Buffer {
+  const samples = Math.floor(buffer.length / 4)
+  const out = Buffer.allocUnsafe(samples * 2)
+  for (let i = 0; i < samples; i += 1) {
+    const value = Math.max(-1, Math.min(1, buffer.readFloatLE(i * 4)))
+    out.writeInt16LE(Math.round(value * 32767), i * 2)
+  }
+  return out
+}
+
+/** 持续采麦克风，用 VAD 切出“一句话”的 wav；返回停止函数。
+ * Windows 默认优先使用 WASAPI loopback + WebRTC AEC3 原生采集（消除扬声器 TTS 回声），
+ * 程序缺失/启动失败时自动回退 ffmpeg DirectShow 采集。 */
 export function startMicVad(options: MicVadOptions): MicVadHandle {
   const configured = options.device?.trim() ?? ''
-  let device = configured !== '' && configured.toLowerCase() !== 'default' ? configured : ''
-  if (device === '') {
-    const available = listDshowAudioDevices()
-    device = available[0] ?? ''
-  }
-  if (device === '') {
-    const message = '没有找到可用的麦克风设备（ffmpeg DirectShow 未枚举到音频输入）；请在设置页填写 voiceDevice 或检查系统录音权限'
-    options.log?.(message)
-    return { stop: () => undefined, device: '', isRunning: () => false }
-  }
-  const args = ['-hide_banner', '-loglevel', 'error', '-f', 'dshow', '-i', 'audio=' + device]
-  args.push('-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', 'pipe:1')
-  const child: ChildProcess = spawn('ffmpeg', args, { windowsHide: true })
+  const explicitDevice = configured !== '' && configured.toLowerCase() !== 'default' ? configured : ''
   let vad: VadState = { speaking: false, silenceFor: 0 }
   let pending = Buffer.alloc(0)
   let speech = Buffer.alloc(0)
@@ -102,14 +138,29 @@ export function startMicVad(options: MicVadOptions): MicVadHandle {
   let voicedMs = 0
   let stopped = false
   let running = true
-  let stderrText = ''
   let reportedError = false
+  let activeChild: ChildProcess | undefined
+  let readyTimer: ReturnType<typeof setTimeout> | undefined
+  let backendInfo: MicCaptureInfo = { backend: 'dshow', device: explicitDevice, aec: false, outputDevice: null }
+  const localKws: LocalKwsHandle | undefined = options.kwsWakeWords !== undefined && options.kwsWakeWords.trim() !== ''
+    ? createLocalKws({ wakeWords: options.kwsWakeWords })
+    : undefined
+  const kwsEnabled = localKws?.info().enabled === true
+  let awake = false
 
   const handleFrame = (frame: Buffer): void => {
     const level = rms16le(frame)
     const threshold = options.threshold ?? 0.015
     const minVoicedMs = Math.max(0, options.minVoicedMs ?? 250)
     try { options.onLevel?.(level, Date.now()) } catch { /* 忽略状态回调异常 */ }
+    // 待机时在本机 PCM 上跑 KWS：命中唤醒词立即切到已唤醒，只让这一句进入后续 ASR；其余语音直接丢。
+    if (kwsEnabled && !awake && localKws !== undefined) {
+      const hit = localKws.feed(frame)
+      if (hit !== null) {
+        awake = true
+        try { options.onLocalWake?.(hit) } catch { /* 忽略回调异常 */ }
+      }
+    }
     const result = vadStep(vad, level, FRAME_MS, {
       threshold,
       silenceMs: options.silenceMs ?? 800,
@@ -132,7 +183,7 @@ export function startMicVad(options: MicVadOptions): MicVadHandle {
       return
     }
     if (result.ended && speech.length > 0) {
-      const enough = voicedMs >= minVoicedMs
+      const enough = voicedMs >= minVoicedMs && (!kwsEnabled || awake)
       const path = join(tmpdir(), 'dsh-windows', 'mic-seg-' + Date.now() + '.wav')
       const wav = wavOf(speech)
       speech = Buffer.alloc(0)
@@ -147,39 +198,171 @@ export function startMicVad(options: MicVadOptions): MicVadHandle {
     }
   }
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    if (stopped) return
+  const feedPcm16 = (chunk: Buffer): void => {
+    if (stopped || reportedError) return
     pending = Buffer.concat([pending, chunk])
     while (pending.length >= FRAME_BYTES) {
       handleFrame(pending.subarray(0, FRAME_BYTES))
       pending = pending.subarray(FRAME_BYTES)
     }
-  })
-  child.stderr?.on('data', (chunk: Buffer) => {
-    if (stopped) return
-    stderrText = (stderrText + chunk.toString('utf8')).slice(-1200)
-  })
+  }
+
   const reportExit = (message: string): void => {
     if (stopped || reportedError) return
     reportedError = true
     running = false
+    if (readyTimer !== undefined) {
+      clearTimeout(readyTimer)
+      readyTimer = undefined
+    }
     options.log?.(message)
     try { options.onExit?.(message) } catch { /* 忽略回调异常 */ }
   }
-  child.on('error', error => reportExit('麦克风启动失败: ' + error.message))
-  child.on('exit', (code, signal) => {
-    if (stopped) return
-    const detail = stderrText.trim().replace(/\s+/g, ' ').slice(0, 400)
-    reportExit('麦克风采集进程退出（code=' + String(code) + (signal === null ? '' : ', signal=' + signal) + '）' + (detail === '' ? '' : ': ' + detail))
-  })
+
+  const startDshow = (reason?: string): void => {
+    if (stopped || reportedError) return
+    let device = explicitDevice
+    if (device === '') {
+      const available = listDshowAudioDevices()
+      device = available[0] ?? ''
+    }
+    if (device === '') {
+      reportExit('没有找到可用的麦克风设备（ffmpeg DirectShow 未枚举到音频输入）；请在设置页填写 voiceDevice 或检查系统录音权限' + (reason === undefined ? '' : '；' + reason))
+      return
+    }
+    backendInfo = { backend: 'dshow', device, aec: false, outputDevice: null, ...(reason === undefined ? {} : { note: reason }) }
+    const args = ['-hide_banner', '-loglevel', 'error', '-f', 'dshow', '-i', 'audio=' + device, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', 'pipe:1']
+    const child = spawn('ffmpeg', args, { windowsHide: true })
+    activeChild = child
+    running = true
+    let stderrText = ''
+    child.stdout?.on('data', (chunk: Buffer) => { if (activeChild === child) feedPcm16(chunk) })
+    child.stderr?.on('data', (chunk: Buffer) => { if (activeChild === child) stderrText = (stderrText + chunk.toString('utf8')).slice(-1200) })
+    child.on('error', error => {
+      if (activeChild !== child) return
+      reportExit('麦克风启动失败（ffmpeg）: ' + error.message)
+    })
+    child.on('exit', (code, signal) => {
+      if (stopped || activeChild !== child) return
+      const detail = stderrText.trim().replace(/\s+/g, ' ').slice(0, 400)
+      reportExit('麦克风采集进程退出（ffmpeg code=' + String(code) + (signal === null ? '' : ', signal=' + signal) + '）' + (detail === '' ? '' : ': ' + detail))
+    })
+  }
+
+  const startNativeAec = (binary: string): void => {
+    const child = spawn(binary, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    activeChild = child
+    running = true
+    backendInfo = { backend: 'wasapi-aec3', device: '正在启动 AEC 采集…', aec: false, outputDevice: null }
+    let stderrBuffer = ''
+    let stderrText = ''
+    let nativeError = ''
+    let ready = false
+    let nativePending = Buffer.alloc(0)
+    const decoder = new StringDecoder('utf8')
+    const consumeLines = (): void => {
+      let newline = stderrBuffer.indexOf('\n')
+      while (newline >= 0) {
+        const line = stderrBuffer.slice(0, newline).trim()
+        stderrBuffer = stderrBuffer.slice(newline + 1)
+        newline = stderrBuffer.indexOf('\n')
+        if (line === '') continue
+        try {
+          const event = JSON.parse(line) as { event?: string; aec?: boolean; input?: string; output?: string; code?: string; message?: string }
+          if (event.event === 'ready' && !ready) {
+            ready = true
+            if (readyTimer !== undefined) {
+              clearTimeout(readyTimer)
+              readyTimer = undefined
+            }
+            backendInfo = {
+              backend: 'wasapi-aec3',
+              device: typeof event.input === 'string' && event.input !== '' ? event.input : 'default',
+              aec: event.aec !== false,
+              outputDevice: typeof event.output === 'string' && event.output !== '' ? event.output : null,
+            }
+            running = true
+          } else if (event.event === 'error') {
+            nativeError = String(event.code ?? 'failed') + ': ' + String(event.message ?? '')
+          }
+        } catch {
+          stderrText = (stderrText + ' ' + line).slice(-1200)
+        }
+      }
+    }
+    const failNative = (reason: string): void => {
+      if (stopped || reportedError || activeChild !== child) return
+      activeChild = undefined
+      if (readyTimer !== undefined) {
+        clearTimeout(readyTimer)
+        readyTimer = undefined
+      }
+      try { child.stdin?.end() } catch { /* ignore */ }
+      try { child.kill() } catch { /* ignore */ }
+      const detail = stderrText.trim().replace(/\s+/g, ' ').slice(0, 300)
+      const message = nativeError !== '' ? nativeError : reason + (detail === '' ? '' : ': ' + detail)
+      if (nativeError.startsWith('mic-denied')) {
+        reportExit('麦克风权限被拒绝（WASAPI AEC 采集）：' + message)
+        return
+      }
+      // 原生 AEC 不可用时降级到原有 DirectShow 采集（此时只能靠文字回声过滤兜底）。
+      startDshow('AEC 采集不可用（' + message + '），已回退普通麦克风采集')
+    }
+    readyTimer = setTimeout(() => { if (!ready) failNative('AEC 采集启动超时（5 秒）') }, 5_000)
+    const timer = readyTimer as unknown as { unref?: () => void }
+    if (typeof timer.unref === 'function') timer.unref()
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stopped || activeChild !== child) return
+      stderrBuffer += decoder.write(chunk)
+      consumeLines()
+    })
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stopped || activeChild !== child) return
+      nativePending = Buffer.concat([nativePending, chunk])
+      const nativeFrameBytes = (SAMPLE_RATE * FRAME_MS / 1000) * 4
+      while (nativePending.length >= nativeFrameBytes) {
+        const floatFrame = nativePending.subarray(0, nativeFrameBytes)
+        nativePending = nativePending.subarray(nativeFrameBytes)
+        handleFrame(float32ToS16(floatFrame))
+      }
+    })
+    child.on('error', error => failNative('进程启动失败: ' + error.message))
+    child.on('exit', (code, signal) => {
+      if (stopped || activeChild !== child) return
+      stderrBuffer += decoder.end()
+      consumeLines()
+      failNative('采集进程退出（code=' + String(code) + (signal === null ? '' : ', signal=' + signal) + '）')
+    })
+  }
+
+  // 指定了非默认麦克风设备名时尊重用户设置，走 DirectShow；否则优先 WASAPI AEC3。
+  const binary = explicitDevice === '' ? (options.captureBinary ?? resolveAecCaptureBinary()) : undefined
+  if (binary !== undefined && existsSync(binary)) startNativeAec(binary)
+  else startDshow()
 
   return {
     stop: () => {
       stopped = true
       running = false
-      try { child.kill() } catch { /* ignore */ }
+      if (readyTimer !== undefined) {
+        clearTimeout(readyTimer)
+        readyTimer = undefined
+      }
+      const child = activeChild
+      activeChild = undefined
+      if (child !== undefined) {
+        try { child.stdin?.end() } catch { /* ignore */ }
+        try { child.kill() } catch { /* ignore */ }
+      }
+      localKws?.close()
     },
-    device,
-    isRunning: () => running && !stopped,
+    get device() { return backendInfo.device },
+    isRunning: () => running && !stopped && !reportedError,
+    captureInfo: () => backendInfo,
+    setAwake: (next: boolean) => {
+      awake = next
+      if (!next) localKws?.reset()
+    },
+    kwsInfo: () => localKws?.info() ?? null,
   }
 }
