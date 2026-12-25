@@ -169,6 +169,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let voiceListenerMinMs = 0
   let voiceListenerWakeWords = ''
   let voiceRetryAt = 0
+  let aecRetryAt = 0
   let systemAudioListener: { stop: () => void } | undefined
   let systemAudioRetryAt = 0
   let voiceChain: Promise<void> = Promise.resolve()
@@ -193,6 +194,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
   let lastVoiceAt = 0
   let voiceAwake = false
   let kwsWakePending = false
+  let kwsFastAckPromise: Promise<boolean> | undefined
+  let lastTtsError = ''
+  let lastTtsLatencyMs: number | null = null
   let lastWakeIgnoredAt = 0
   let lastWakeIgnoredTranscript = ''
   let lastEchoIgnoredAt = 0
@@ -280,10 +284,18 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     let spoke = false
     let message = '未朗读（语音已关闭）'
     if (cfg.voiceEnabled && text !== '') {
-      const result = await speakText(ctx, text)
+      const ttsStartedAt = Date.now()
+      let result = await speakText(ctx, text)
+      if (!result.ok) {
+        // Edge TTS 偶发网络失败时重试一次；只有第一次未入队失败才重试。
+        await new Promise(resolve => setTimeout(resolve, 250))
+        result = await speakText(ctx, text)
+      }
       spoke = result.ok
       message = result.message
+      lastTtsLatencyMs = Date.now() - ttsStartedAt
       if (spoke) {
+        lastTtsError = ''
         lastSpokeAt = Date.now()
         spokeTimes.push(lastSpokeAt)
         // 系统音频回环和麦克风都可能采到我们自己的 TTS 播放声：按估算朗读时长 + 尾音余量抑制。
@@ -296,6 +308,9 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           // 回退普通 DirectShow 采集（无 AEC）：半双工抑制自己的 TTS 回声。
           suppressMicUntil = Math.max(suppressMicUntil, Date.now() + holdMs)
         }
+      } else {
+        lastTtsError = result.message
+        logError('朗读失败：' + result.message)
       }
     }
     if (emotion !== undefined) await callPetReact(emotion, text)
@@ -438,6 +453,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
           const compact = transcript.replace(/[\s\p{P}\p{S}]+/gu, '')
           if (effectiveTranscript === transcript && compact.length <= 8) effectiveTranscript = ''
         }
+        const fastAck = kwsFastAckPromise
+        kwsFastAckPromise = undefined
         lastVoiceTranscript = transcript
         lastVoiceAt = Date.now()
         if (isSleepCommand(transcript, cfg.wakeWord)) {
@@ -450,6 +467,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         }
         if (effectiveTranscript === '') {
           await recordCompanion('语音唤醒：' + transcript.slice(0, 40), '【用户语音】' + transcript)
+          if (fastAck !== undefined && await fastAck) return
           await emit({ text: '我在，你说。', emotion: 'happy' })
           return
         }
@@ -525,6 +543,10 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
         kwsWakePending = true
         lastVoiceAt = Date.now()
         clearTts(ctx)
+        // AEC 生效时朗读不会污染麦克风：先立刻回一句「我在。」缩短体感等待；后续 ASR 若拿到问题会继续回答。
+        if (voiceListener?.captureInfo?.().aec === true) {
+          kwsFastAckPromise = emit({ text: '我在。', emotion: 'happy' }).then(result => result.spoke).catch(() => false)
+        }
       },
       onSpeechStart: () => {
         // 自己正在朗读/尾音窗口：麦克风收到的是扬声器声音，不清空自己的 TTS。
@@ -663,6 +685,7 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     voiceRetryAt = 0
     voiceAwake = false
     kwsWakePending = false
+    kwsFastAckPromise = undefined
   }
 
   const reconcileVoiceListener = (): void => {
@@ -1001,6 +1024,8 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
       },
       lastProactiveAt: lastObservationAt === 0 ? null : lastObservationAt,
       lastSpokeAt: lastSpokeAt === 0 ? null : lastSpokeAt,
+      lastTtsError: lastTtsError === '' ? null : lastTtsError,
+      lastTtsLatencyMs,
       lastVoiceAt: lastVoiceAt === 0 ? null : lastVoiceAt,
       lastVoiceTranscript: lastVoiceTranscript === '' ? null : lastVoiceTranscript,
       lastWakeIgnoredAt: lastWakeIgnoredAt === 0 ? null : lastWakeIgnoredAt,
@@ -1477,6 +1502,14 @@ export function apply(ctx: Context, inputConfig?: ConfigShape): void {
     if (disposed) return
     reconcileVoiceListener()
     reconcileSystemAudioListener()
+    {
+      const micNow = voiceListener?.captureInfo?.()
+      if (!voiceAwake && micNow?.backend === 'dshow' && micNow.note?.startsWith('AEC 采集不可用') === true && Date.now() >= aecRetryAt) {
+        // 原生 AEC 启动失败回退后，每 60 秒在待机时重试一次；成功则自动切回 AEC。
+        aecRetryAt = Date.now() + 60_000
+        stopVoiceListener()
+      }
+    }
     if (voiceAwake) {
       const cfgNow = current()
       if (shouldAutoSleep(Date.now(), lastVoiceAt, cfgNow.voiceAwakeTimeoutSeconds)) {
