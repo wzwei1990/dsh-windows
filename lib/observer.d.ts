@@ -71,7 +71,11 @@ export interface VoiceAnswerResult {
     answer: string;
     mood: string;
     delegate: boolean;
+    /** 后台任务控制动作（由快速语音模型按用户原话分类；none=不控制任务） */
+    taskAction: VoiceTaskAction;
 }
+export type VoiceTaskAction = 'none' | 'cancel' | 'pause' | 'resume' | 'retry' | 'revise';
+export declare function asVoiceTaskAction(value: unknown): VoiceTaskAction;
 interface StreamChunkLike {
     type?: string;
     text?: string;
@@ -127,6 +131,7 @@ export declare function buildVoiceAnswerUserPrompt(input: {
     latestObservation?: string;
     watchLog?: string;
     longTermMemories?: string;
+    tasksSummary?: string;
 }): string;
 export declare function parseVoiceAnswer(raw: string, now?: number): VoiceAnswerResult;
 export declare function resolveModelSelection(config: Pick<ObserverModelConfig, 'provider' | 'model'>, host: Pick<ObserverHostLike, 'agentDefaultModel'>): {
@@ -155,6 +160,7 @@ export declare function answerVoiceQuestion(host: ObserverHostLike, config: Obse
     latestObservation?: string;
     watchLog?: string;
     longTermMemories?: string;
+    tasksSummary?: string;
     signal?: AbortSignal;
     now?: Date;
 }): Promise<VoiceAnswerResult>;

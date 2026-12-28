@@ -4,6 +4,8 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 
 不重复建设：**看屏幕/操作应用交给 DSH 内置 CUA**，**角色形象/表情交给 pet-whale**，**语音合成/识别交给 dsh-tts**。`dsh-windows` 只负责把它们连起来，并维护主动发言/语音触发的策略与共享记忆。
 
+兼容性：`engines.dsh` 同时支持 DSH 0.3.x 与 0.4.x（`^0.3.0-rc.1 || ^0.4.0-rc.1`）。工作区目录读取已适配 DSH 0.4 的 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`，旧版回退 `workspace.path`。
+
 ## 会话存储（两种模式）
 
 | 模式 | 会话存储 | 入口 | 插件做什么 |
@@ -15,9 +17,9 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 
 ## 组件分工
 
-- **dsh-windows**：**快速陪看观察层**（主动发言开启时：定时截屏 + 同刻滚动声音摘要/音量能量与趋势 → 快速多模态模型 → 值得才 `companion_emit`；静态画面跳过模型调用）、**语音快速直答**（实时截图 + 声音上下文直接问快速多模态模型；操作/复杂任务 delegate 给隐藏 CUA 会话）、滚动声音上下文、共享事件记忆、配置热读取。
-- **CUA**：隐藏陪伴会话中的眼睛和手（看屏幕、读窗口/界面、按需操作应用）。
-- **dsh-tts**：`dshTts` 服务提供朗读、识别、清空播放队列（用户开口时打断）。
+- **dsh-windows**：**快速陪看观察层**（主动发言开启时：定时截屏 + 同刻滚动声音摘要/音量能量与趋势 → 快速多模态模型 → 值得才 `companion_emit`；静态画面跳过模型调用）、**语音快速直答**（实时截图 + 声音上下文直接问快速多模态模型；操作/复杂任务 delegate 给后台任务调度器）、**后台任务调度**（`companion-tasks.json` 持久化 + 官方 `sessionController` prompt/cancel + `session/event` 跟踪工具步骤/CUA 证据，完成后通知语音）、滚动声音上下文、共享事件记忆、配置热读取。
+- **CUA**：眼睛和手（看屏幕、读窗口/界面、按需操作应用）；后台任务只走官方 CUA 工具（`cua_run_code` / `cua`）。
+- **dsh-tts**：`dshTts` 服务提供朗读、识别、队列与真实播放回执（`playbackState` / `stop`：入队→started→ended/stopped + playedMs），用户开口/退下时能立刻暂停当前音频。
 - **pet-whale**：`pet_react` 工具提供表情/动作；`dsh-tts` 朗读时自带 `dsh:speaking` 联动。
 
 ## 工具
@@ -28,6 +30,7 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 | `companion_recent` | 读取共享陪伴记忆摘要（默认最近 8 条）+ **最近陪看记录**（画面观察 + 视频/游戏声音转写，按时间排列；内存保留最近 160 条/约 12000 字），用于回答“刚才视频讲了什么/之前发生过什么”。 |
 | `companion_memory` | 长期记忆管理（`companion-longterm.json`，最多 400 条）：`list` / `search query` / `remember text [kind=fact|preference]` / `forget id`。长期记忆按当前窗口/话题关键词召回 top 5，注入陪看观察、语音快速回答、隐藏陪伴 Agent 的 prompt；视频播完会把本场 WatchLog 摘要存成一条「共同回忆」；观察模型输出的 `memory` 也会自动沉淀为偏好/印象，重复内容自动合并。 |
 | `companion_status` | 查看主动发言、语音监听、隐藏会话、dsh-tts/ASR 可用性、最近发言/语音和错误。 |
+| `companion_task` | 后台桌面任务：`dispatch` 异步派发多步操作电脑/看屏任务；`status` 查看任务状态、步骤、官方 CUA 成功/失败证据与结果；`cancel` / `pause` / `resume` / `retry` / `revise` 控制任务。同一时刻只执行一个桌面任务，其余排队。普通聊天不要调用；"退下/安静"只停播报，不取消任务。 |
 | `companion_observe` | 手动立即执行一次快速陪看观察（测试用，不改后台间隔）：返回 JSON（scene/activity/notable/speakScore/line/spoke/changeScore），满足评分/冷却/上限会实际 `companion_emit` 发声。 |
 | `companion_watch_window` | 听用户命令指定陪看窗口：`list` 列出可见窗口；`set` + `query`（标题或进程名片段，如“媒体播放器”“Chrome”“微信”）持续观察该窗口（被遮挡时优先用 CUA 窗口截图）；`clear` 恢复默认观察当前前台窗口；`status` 查看当前目标。多个匹配会返回候选让用户确认。 |
 | `companion_watch_policy` | 查看/动态修改陪看场景策略（持久化到 `companion-watch-policy.json`，也可在设置页用 `watchScenes`/`watchAllowProcesses`/`watchAllowTitles` 修改）：默认 `scenes=["video","game"]`，只陪看视频和游戏，其它办公/聊天/开发/普通网页直接安静待机（不截图、不调模型、不记录、不发言）；`set` 可改 `scenes`（video,game,other）、`allowProcesses`、`allowTitles` 白名单；`reset` 恢复默认。 |
@@ -121,12 +124,14 @@ DeepSeek Harness 的桌面 AI 陪伴**编排层**（Obeebee 类体验）。
 
 - 持续麦克风 VAD 切句；用户开始说话时清空 dsh-tts 播放队列（打断）；
 - 每句 wav 调 `dshTts.transcribe` 识别并写入共享记忆；
-- **语音快速直答（默认）**：转写后立刻截当前屏幕一帧，连同最近 15 秒声音文字、音量能量与趋势、最近一次快速观察、最近 10 条共享记忆 → 快速多模态模型一次调用输出 `{answer, mood, delegate}`：
+- **语音快速直答（默认）**：转写后立刻截当前屏幕一帧，连同最近 15 秒声音文字、音量能量与趋势、最近一次快速观察、最近 10 条共享记忆、当前后台任务状态 → 快速多模态模型一次调用输出 `{answer, mood, delegate, taskAction}`：
   * `delegate=false`：直接 `companion_emit` 回答，延迟主要是截屏 + 一次模型调用（无 CUA 工具循环）；
-  * `delegate=true` 或快速直答失败：回退到隐藏 CUA 会话 `windows-companion-voice`，走实时 CUA/工具处理操作与复杂任务；
+  * `delegate=true` 或快速直答失败：交给独立后台任务队列（任务会话 `windows-companion-tasks`），通过官方 `sessionController.prompt({mode:'queue'})` 派发；语音立即回一句确认后继续可听可用，任务完成/失败再通知；
+  * `taskAction`：`cancel` / `pause` / `resume` / `retry` / `revise` 直接控制后台任务（由调度器执行）；`none` 为普通对话；
   * 普通语音聊天不再往隐藏会话追加轮次；语音转写记入 `voice` 记忆，回答记入 `emit` 记忆，供后续上下文使用。
   * 快速直答/隐藏会话的 prompt 都附带**最近陪看记录** `watchLog`（画面观察 + 声音转写时间线，末 8000 字），因此问“刚才视频讲了什么”时模型可以基于这段记录总结；但记录只覆盖最近一段（长视频早期内容会被裁掉），重启后内存时间线清空（持久化的 `observe/system` 记忆仍在）。
-- **语音提问优先级最高**：发送给隐藏会话前先清空排队消息；若旧轮次（上一句语音或主动检查）还在运行，用 `agent.cancel({kind:'user'})` 打断并等它收敛，再发送新问题，避免排在旧任务后面；
+- **后台任务语义（参考 550W-MOSS-Live 的调度/驱动层）**：取消/暂停/改口时先等官方 `turn/end` 再派发下一条，旧轮迟到正文被静音、不污染新任务；需要审批/回答时用 `sessionController.wait` 标记等待态；仅当宿主没有 `sessionController` 时才回退旧的隐藏会话同步链路。**“退下/安静”只停止播报，不取消后台任务**；只有明确的取消/暂停指令才动任务；
+- **播放回执**：新版 dsh-tts 记录浏览器真实播放事件（`started` / `ended` / `stopped` / `error` + `playedMs`），`dsh-windows` 用真实 `speaking` / `endedAt` 判断播报与短尾音窗口（默认 250ms）；旧版 dsh-tts 没有 `playbackState` 时自动回退原估算窗口；
 - 回退隐藏会话时 prompt 附带最近 15 秒滚动声音摘要（每行带时间戳）以及**最近一次快速陪看观察**（画面/活动/注意点，明确标注可能稍旧）；无论哪种模式都明确要求：问到“当前画面/现在在干嘛”时必须先用 CUA 看**此刻**的屏幕，不能只凭旧记忆/旧声音摘要/旧观察；
 - 画面与声音在同一轮一起给到模型：声音是 prompt 里的文字摘要（不是原始音频），画面是模型调用 CUA 后作为工具结果进入上下文的实时截图/界面；两者**不是严格同步录制**——画面通常比声音摘要晚几秒，prompt 会写明当前时间，并要求画面与声音不一致时以实时屏幕为准、不确定不要编造；
 - 画面时间：CUA 返回的图像本身不带时间戳；prompt 要求模型看完屏幕后调用 `companion_now` 记录“画面观察时间”（工具调用时刻，返回本地日期时间），回答里可标注；声音摘要每行时间则是各段转写时间；

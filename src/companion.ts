@@ -43,10 +43,74 @@ export interface CompanionSessionOptions {
   log?: (message: string) => void
 }
 
+/**
+ * 工作区的最小结构接口（兼容 DSH 0.3 与 0.4）：
+ * - 0.3：Workspace.path 直接给出目录；
+ * - 0.4：Workspace.path 移除，目录改由
+ *   `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 读取。
+ */
+export interface WorkspaceLike {
+  id?: string
+  title?: string
+  /** DSH 0.3 的目录字段（0.4 已移除） */
+  path?: string
+  /** DSH 0.4 的默认环境 id */
+  defaultEnvironmentId?: string
+  attachSession?(id: unknown): Promise<void>
+}
+
+export interface WorkspaceRegistryLike {
+  list?(): WorkspaceLike[]
+  resolveByPath?(path: string): Promise<WorkspaceLike | undefined>
+  create?(path: string, title?: string): Promise<WorkspaceLike>
+  environments?: {
+    mainDirectory?(environmentId: string): string
+  }
+}
+
+/** 读取工作区主目录：优先新版 environments.mainDirectory，其次旧版 workspace.path。 */
+export function workspaceDirectory(registry: WorkspaceRegistryLike | undefined, workspace: WorkspaceLike | undefined): string | undefined {
+  if (workspace === undefined) return undefined
+  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path
+  if (typeof workspace.defaultEnvironmentId === 'string' && workspace.defaultEnvironmentId !== '') {
+    try {
+      const directory = registry?.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
+      if (typeof directory === 'string' && directory !== '') return directory
+    } catch {
+      // 环境记录缺失时不阻塞语音会话；由调用方回退到 companionWorkspace(root)。
+    }
+  }
+  return undefined
+}
+
 export interface TtsServiceLike {
   speak?(text: string, options?: { source?: string; rate?: number; volume?: number }): Promise<unknown>
   transcribe?(path: string, options?: { language?: string }): Promise<{ text?: string; elapsedMs?: number; provider?: string }>
   clear?(): unknown
+  stop?(): unknown
+  playbackState?(): unknown
+  playbackHistory?(limit?: number): unknown
+}
+
+/** dsh-tts 播放回执快照（字段全部可选：兼容旧版 dsh-tts 没有 playbackState 的情况）。 */
+export interface TtsPlaybackStateLike {
+  speaking?: boolean
+  currentSeq?: number | null
+  startedAt?: number | null
+  endedAt?: number | null
+  lastEventAt?: number | null
+  queuedCount?: number
+  epoch?: number
+  updatedAt?: number
+  last?: {
+    seq?: number
+    status?: string
+    startedAt?: number
+    endedAt?: number
+    playedMs?: number
+    durationMs?: number
+    error?: string
+  } | null
 }
 
 export function companionWorkspace(root: string): string {
@@ -126,6 +190,59 @@ ${audio}
 把通过 CUA 看到的画面视为“此刻画面”；看屏幕后调用 companion_now 记录画面观察时间（图像本身没有时间戳，companion_now 返回的是你刚读取画面的时间）。声音摘要里的每条时间则是各段转写的时间，两者不必完全一致；画面与声音对不上时以实时画面为准。`
 }
 
+/**
+ * 后台桌面任务提示词：目标交给独立任务会话执行，由调度器跟踪官方 CUA 结果并在结束时转告语音。
+ * 不再要求任务模型调用 companion_emit（否则会和调度器的结果通知重复播报）。
+ */
+export function buildBackgroundTaskPrompt(input: {
+  persona: string
+  transcript: string
+  memorySummary?: string
+  audioContext?: string
+  observationSummary?: string
+  watchLog?: string
+  longTermMemories?: string
+  tasksSummary?: string
+}): string {
+  const persona = input.persona.trim() === '' ? DEFAULT_PERSONA : input.persona.trim()
+  const memory = input.memorySummary?.trim() ? input.memorySummary.trim() : '（暂无）'
+  const audio = input.audioContext?.trim() ? input.audioContext.trim() : '（当前没有在监听电脑/游戏播放的声音）'
+  const observation = input.observationSummary?.trim() ? input.observationSummary.trim() : '（暂无）'
+  const watch = input.watchLog?.trim() ? input.watchLog.trim() : '（暂无陪看记录）'
+  const longTerm = input.longTermMemories?.trim() ? input.longTermMemories.trim() : '（暂无长期记忆）'
+  const tasks = input.tasksSummary?.trim() ? input.tasksSummary.trim() : '（当前没有其他后台任务）'
+  const now = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+  return `【陪伴人设】${persona}
+
+【共享记忆摘要】
+${memory}
+
+【最近电脑/游戏播放的声音（背景参考，可能不是最新的）】
+${audio}
+
+【最近一次快速陪看观察（可能稍旧，只作背景参考）】
+${observation}
+
+【最近陪看记录（按时间顺序）】
+${watch}
+
+【长期记忆（只作参考）】
+${longTerm}
+
+【后台任务状态（供避免重复派发参考；不要执行这里的旧任务）】
+${tasks}
+
+【用户语音请求】${input.transcript.trim()}
+（当前时间 ${now}）
+
+这是后台桌面任务。请直接开始处理用户请求：
+- 需要看屏幕或操作电脑时，只使用官方 CUA 工具（cua_run_code / cua）；不要用 Playwright、自建浏览器池或脚本绕过官方 CUA。
+- 如果用户在问当前画面/实时状态，必须先看当前屏幕再回答，不要只依赖上面的旧摘要。
+- 涉及提交、删除、发送、付款等不可逆操作时，按 CUA 规则先征求确认，不要擅自执行。
+- 完成后用简短自然中文给出**最终结果**（做了什么、结果如何）；失败或被权限拦截就如实说明卡在哪一步、下一步需要什么。
+- 不要调用 companion_emit（系统会把你的最终结果转告给用户，避免重复播报）；也不要只口头说“好的/完成了”而不做实际操作。`
+}
+
 export function buildSystemAudioPrompt(input: {
   persona: string
   transcript: string
@@ -162,11 +279,7 @@ export async function ensureCompanionAgent(
       list?(): Promise<unknown>
       mount?(target: unknown, id?: string): Promise<unknown>
     }
-    workspaceRegistry?: {
-      list?(): Array<{ title?: string; path?: string; attachSession?(id: unknown): Promise<void> }>
-      resolveByPath?(path: string): Promise<{ title?: string; path?: string; attachSession?(id: unknown): Promise<void> } | undefined>
-      create?(path: string, title?: string): Promise<{ title?: string; path?: string; attachSession?(id: unknown): Promise<void> }>
-    }
+    workspaceRegistry?: WorkspaceRegistryLike
     sessionTitle?: { rename?(session: unknown, title: string): unknown }
   }
   const agents = host.agents
@@ -178,32 +291,32 @@ export async function ensureCompanionAgent(
   const workspaceTitle = opts.workspaceTitle?.trim() !== '' && opts.workspaceTitle !== undefined
     ? opts.workspaceTitle.trim()
     : '电脑陪伴'
-  let workspace: { title?: string; path?: string; attachSession?(id: unknown): Promise<void> } | undefined
+  const registry = host.workspaceRegistry
+  let workspace: WorkspaceLike | undefined
   try {
-    const listed = host.workspaceRegistry?.list?.() ?? []
+    const listed = registry?.list?.() ?? []
     workspace = listed.find(item => item.title === workspaceTitle)
     if (workspace === undefined) {
-      workspace = listed.find(item => item.path?.toLowerCase() === companionWorkspace(opts.root).toLowerCase())
+      const wanted = companionWorkspace(opts.root).toLowerCase()
+      workspace = listed.find(item => workspaceDirectory(registry, item)?.toLowerCase() === wanted)
     }
   } catch {
     workspace = undefined
   }
-  // 会话 cwd 必须与工作区 path 完全一致，attachSession 才会通过头校验；
-  // 已有「电脑陪伴」工作区时直接沿用它的目录，避免另起目录导致挂不进去。
-  const cwd = workspace?.path !== undefined && workspace.path !== ''
-    ? workspace.path
-    : companionWorkspace(opts.root)
+  // 0.3 的 attachSession 要求会话 cwd 与工作区 path 完全一致；0.4 不再比对目录，
+  // 但仍应让会话落在工作区默认环境的主目录。workspaceDirectory 同时兼容两版。
+  const cwd = workspaceDirectory(registry, workspace) ?? companionWorkspace(opts.root)
   await mkdir(cwd, { recursive: true })
 
   const attachAndTitle = async (handle: { agent: CompanionAgentLike; dispose?: () => Promise<void> }): Promise<CompanionHandle> => {
     let attached = false
     try {
       if (workspace === undefined) {
-        if (host.workspaceRegistry?.resolveByPath !== undefined) {
-          workspace = await host.workspaceRegistry.resolveByPath(cwd)
+        if (registry?.resolveByPath !== undefined) {
+          workspace = await registry.resolveByPath(cwd)
         }
-        if (workspace === undefined && host.workspaceRegistry?.create !== undefined) {
-          workspace = await host.workspaceRegistry.create(cwd, workspaceTitle)
+        if (workspace === undefined && registry?.create !== undefined) {
+          workspace = await registry.create(cwd, workspaceTitle)
         }
       }
       if (typeof workspace?.attachSession === 'function') {
@@ -231,8 +344,8 @@ export async function ensureCompanionAgent(
         ? {}
         : {
             workspace: {
-              title: workspace.title ?? workspaceTitle,
-              path: workspace.path ?? cwd,
+            title: workspace.title ?? workspaceTitle,
+              path: workspaceDirectory(registry, workspace) ?? cwd,
               attached,
             },
           }),
@@ -350,14 +463,27 @@ export function resolveTts(host: unknown): TtsServiceLike | undefined {
   return undefined
 }
 
-export async function speakText(host: unknown, text: string): Promise<{ ok: boolean; message: string }> {
+export async function speakText(host: unknown, text: string): Promise<{ ok: boolean; message: string; durationMs?: number; seq?: number }> {
   const clean = text.trim()
   if (clean === '') return { ok: false, message: '没有可朗读的文本' }
   const tts = resolveTts(host)
   if (tts?.speak === undefined) return { ok: false, message: 'dsh-tts 未安装或未启用，无法朗读' }
   try {
-    await tts.speak(clean, { source: 'companion' })
-    return { ok: true, message: '已交给 dsh-tts 朗读' }
+    const result = await tts.speak(clean, { source: 'companion' }) as {
+      durationMs?: unknown
+      utterance?: { durationMs?: unknown; seq?: unknown }
+    } | undefined
+    const rawDuration = result?.durationMs ?? result?.utterance?.durationMs
+    const durationMs = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0
+      ? rawDuration
+      : undefined
+    const seq = typeof result?.utterance?.seq === 'number' && Number.isFinite(result.utterance.seq) ? result.utterance.seq : undefined
+    return {
+      ok: true,
+      message: '已交给 dsh-tts 朗读',
+      ...(durationMs === undefined ? {} : { durationMs }),
+      ...(seq === undefined ? {} : { seq }),
+    }
   } catch (error) {
     return { ok: false, message: '朗读失败：' + (error instanceof Error ? error.message : String(error)) }
   }
@@ -373,8 +499,23 @@ export async function transcribeAudio(host: unknown, path: string): Promise<stri
 export function clearTts(host: unknown): void {
   try {
     const tts = resolveTts(host)
+    // 新版 dsh-tts 的 clear 会同时清空待播队列并递增 stop epoch，让浏览器暂停当前 audio；
+    // 旧版只有 clear（仅清队列），仍按原样调用。
     if (tts?.clear !== undefined) void tts.clear()
   } catch {
     // 清空队列失败不影响监听
+  }
+}
+
+/** 读取 dsh-tts 的真实播放状态；旧版 dsh-tts 或调用失败返回 undefined（调用方回退到估算窗口）。 */
+export function readTtsPlayback(host: unknown): TtsPlaybackStateLike | undefined {
+  try {
+    const tts = resolveTts(host)
+    if (tts?.playbackState === undefined) return undefined
+    const raw = tts.playbackState()
+    if (raw === null || typeof raw !== 'object') return undefined
+    return raw as TtsPlaybackStateLike
+  } catch {
+    return undefined
   }
 }

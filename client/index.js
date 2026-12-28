@@ -256,7 +256,9 @@
           try {
             const viaNamespace = ctx.remote && ctx.remote.settings
             if (viaNamespace && typeof viaNamespace.describe === 'function') return { settings: viaNamespace }
-            const viaService = typeof ctx.get === 'function' ? ctx.get('remote.settings') : undefined
+            const viaService = typeof ctx.get === 'function'
+              ? (ctx.get('remote:settings') || ctx.get('remote.settings'))
+              : undefined
             if (viaService && typeof viaService.describe === 'function') return { settings: viaService }
             return null
           } catch (error) {

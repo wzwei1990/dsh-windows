@@ -169,6 +169,8 @@ test('analyzeObservation 有上一帧时发送两张截图（上一帧在前、�
 test('语音快速直答 prompt 区分直接回答与 delegate 操作', () => {
   const system = buildVoiceAnswerSystemPrompt('搭子')
   assert.match(system, /delegate/)
+  assert.match(system, /taskAction/)
+  assert.match(system, /后台任务状态/)
   assert.match(system, /操作电脑/)
   assert.match(system, /以画面为准/)
   const user = buildVoiceAnswerUserPrompt({
@@ -180,6 +182,7 @@ test('语音快速直答 prompt 区分直接回答与 delegate 操作', () => {
     recentSummary: '旧记录',
     watchLog: '[14:59:40] 画面：开场 / [14:59:45] 声音：故事开始了',
     longTermMemories: '[2026-12-18][偏好] 用户喜欢古建筑',
+    tasksSummary: '- [running] 打开记事本；进度：正在操作电脑',
   })
   assert.match(user, /现在画面里是什么/)
   assert.match(user, /视频对白/)
@@ -187,14 +190,38 @@ test('语音快速直答 prompt 区分直接回答与 delegate 操作', () => {
   assert.match(user, /故事开始了/)
   assert.match(user, /长期记忆/)
   assert.match(user, /用户喜欢古建筑/)
+  assert.match(user, /后台任务状态/)
+  assert.match(user, /打开记事本/)
   const parsed = parseVoiceAnswer('{"answer":"现在在打游戏","mood":"happy","delegate":false}')
   assert.equal(parsed.answer, '现在在打游戏')
   assert.equal(parsed.delegate, false)
+  assert.equal(parsed.taskAction, 'none')
   const delegated = parseVoiceAnswer('```json\n{"answer":"","mood":"idle","delegate":true}\n```')
   assert.equal(delegated.delegate, true)
+  assert.equal(delegated.taskAction, 'none')
+  const cancelled = parseVoiceAnswer('{"answer":"好","mood":"happy","delegate":false,"taskAction":"cancel"}')
+  assert.equal(cancelled.taskAction, 'cancel')
+  assert.equal(cancelled.delegate, false)
+  const revised = parseVoiceAnswer('{"answer":"好，改成打开计算器","mood":"happy","delegate":false,"taskAction":"revise"}')
+  assert.equal(revised.taskAction, 'revise')
+  // 截断的 JSON 也能抢救 taskAction
+  const truncatedAction = parseVoiceAnswer('{"answer":"好","mood":"happy","taskAction":"pause","delegate":false')
+  assert.equal(truncatedAction.taskAction, 'pause')
+  // 未知/非法动作回退 none，不让模型输出随意驱动调度
+  assert.equal(parseVoiceAnswer('{"answer":"x","taskAction":"delete_everything"}').taskAction, 'none')
   const plain = parseVoiceAnswer('直接说出来的回答')
   assert.equal(plain.answer, '直接说出来的回答')
   assert.equal(plain.delegate, false)
+  // maxTokens 截断导致 JSON.parse 失败时，只抢救 answer 字段，不把原始 JSON 当台词。
+  const truncated = parseVoiceAnswer('{"answer":"这页还停在 dsh docker napcat，讲的是给 dsh-windows 加任务驱动层。","mood":"happy","delegate":false')
+  assert.equal(truncated.answer, '这页还停在 dsh docker napcat，讲的是给 dsh-windows 加任务驱动层。')
+  assert.equal(truncated.mood, 'happy')
+  assert.equal(truncated.delegate, false)
+  const cutInsideAnswer = parseVoiceAnswer('{"answer":"这页再说，精灵动画先做状态机')
+  assert.equal(cutInsideAnswer.answer, '这页再说，精灵动画先做状态机')
+  const brokenJson = parseVoiceAnswer('{"mood":"happy"')
+  assert.equal(brokenJson.answer, '')
+  assert.equal(brokenJson.delegate, false)
 })
 
 test('answerVoiceQuestion 用实时截图+声音上下文直答，不调用隐藏 CUA 会话；delegate 原样返回', async () => {

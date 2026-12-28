@@ -4,14 +4,17 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  buildBackgroundTaskPrompt,
   buildProactivePrompt,
   buildSystemAudioPrompt,
   buildVoicePrompt,
   appendCompanionRecord,
   ensureCompanionAgent,
+  readTtsPlayback,
   resolveTts,
   sendCompanionPrompt,
   VOICE_SESSION_ID,
+  workspaceDirectory,
 } from '../lib/companion.js'
 
 test('语音 prompt 包含人设、共享记忆、转写和 companion_emit 要求', () => {
@@ -21,6 +24,28 @@ test('语音 prompt 包含人设、共享记忆、转写和 companion_emit 要�
   assert.match(prompt, /上一句/)
   assert.match(prompt, /companion_emit/)
   assert.match(prompt, /CUA/)
+})
+
+test('后台任务 prompt：明确官方 CUA、不调用 companion_emit、带任务状态避免重复派发', () => {
+  const prompt = buildBackgroundTaskPrompt({
+    persona: '靠谱搭子',
+    transcript: '帮我把记事本打开并输入你好',
+    tasksSummary: '- [completed] 打开浏览器',
+    memorySummary: '旧记忆',
+  })
+  assert.match(prompt, /官方 CUA/)
+  assert.match(prompt, /不要调用 companion_emit/)
+  assert.match(prompt, /帮我把记事本打开并输入你好/)
+  assert.match(prompt, /打开浏览器/)
+  assert.match(prompt, /不要用 Playwright/)
+  assert.match(prompt, /最终结果/)
+})
+
+test('readTtsPlayback：读取新版 dsh-tts playbackState，旧版没有该接口时返回 undefined 回退估算窗', () => {
+  const snap = { speaking: true, startedAt: 1000, endedAt: null, currentSeq: 3, epoch: 2 }
+  assert.deepEqual(readTtsPlayback({ get: name => name === 'dshTts' ? { speak: async () => ({}), playbackState: () => snap } : undefined }), snap)
+  assert.equal(readTtsPlayback({ get: name => name === 'dshTts' ? { speak: async () => ({}) } : undefined }), undefined)
+  assert.equal(readTtsPlayback({ get: name => name === 'dshTts' ? { speak: async () => ({}), playbackState: () => { throw new Error('boom') } } : undefined }), undefined)
 })
 
 test('语音 prompt 带最近声音上下文，并要求问当前画面时必须实时 CUA 看屏幕', () => {
@@ -200,6 +225,62 @@ test('ensureCompanionAgent 挂载到同名工作区，并用工作区目录作�
     assert.equal(handle.workspace.title, '电脑陪伴')
     assert.equal(handle.workspace.path, workspacePath)
     assert.equal(handle.workspace.attached, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('workspaceDirectory：兼容 DSH 0.3 的 workspace.path 与 0.4 的 environments.mainDirectory', () => {
+  assert.equal(workspaceDirectory(undefined, { path: 'C:/old/companion' }), 'C:/old/companion')
+  const queries = []
+  const registry = {
+    environments: {
+      mainDirectory: (id) => { queries.push(id); return 'C:/new/companion' },
+    },
+  }
+  assert.equal(workspaceDirectory(registry, { defaultEnvironmentId: 'env-1' }), 'C:/new/companion')
+  assert.deepEqual(queries, ['env-1'])
+  assert.equal(workspaceDirectory({}, { defaultEnvironmentId: 'env-missing' }), undefined)
+  assert.equal(workspaceDirectory(registry, undefined), undefined)
+})
+
+test('ensureCompanionAgent 兼容 DSH 0.4：工作区没有 path，目录从默认环境主目录读取', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-windows-companion-v04-'))
+  const workspacePath = join(root, 'v04-workspace-dir')
+  const attached = []
+  const mentions = []
+  const workspace = {
+    id: 'workspace-1',
+    title: '电脑陪伴',
+    defaultEnvironmentId: 'env-1',
+    attachSession: async (id) => { attached.push(String(id)) },
+  }
+  const agent = { followup() {}, session: { id: 'windows-companion-voice' } }
+  const ctx = {
+    agents: {
+      get: () => undefined,
+      create: async (options) => {
+        mentions.push(options.meta.cwd)
+        return { agent, dispose: async () => undefined }
+      },
+      resume: async () => { throw new Error('no resume') },
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+    sessionPersistence: { stat: async () => { throw new Error('not found') } },
+    agentPresets: { defaultId: 'standard', mount: async () => undefined },
+    workspaceRegistry: {
+      list: () => [workspace],
+      environments: { mainDirectory: (id) => { assert.equal(id, 'env-1'); return workspacePath } },
+    },
+    sessionTitle: { rename: () => undefined },
+  }
+  try {
+    const handle = await ensureCompanionAgent(ctx, { root, workspaceTitle: '电脑陪伴' })
+    assert.ok(handle !== undefined)
+    assert.equal(handle.cwd, workspacePath)
+    assert.deepEqual(mentions, [workspacePath])
+    assert.deepEqual(attached, ['windows-companion-voice'])
+    assert.equal(handle.workspace.path, workspacePath)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
