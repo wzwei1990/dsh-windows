@@ -1,6 +1,6 @@
 {
   "name": "dsh-windows",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "Desktop AI companion orchestrator for DeepSeek Harness: voice companion session, proactive gate (off by default), bridge to CUA, pet-whale and dsh-tts.",
   "type": "module",
   "main": "lib/index.js",
@@ -56,10 +56,10 @@
   "license": "MIT",
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.3.0",
-    "@deepseek-ai/dsh-agent": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-llm": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-session": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-agent": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-session": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.2",
     "@deepseek-ai/schemastery": "~3.21.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
